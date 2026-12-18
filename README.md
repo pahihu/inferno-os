@@ -24,13 +24,13 @@ Inferno can run 'native' on various ARM, PowerPC, SPARC and x86 platforms but al
 
 This repository includes source code for the basic applications, Inferno itself (hosted and native), all supporting software, including the native compiler suite, essential executables and supporting files.
 
-## Hosted 64-bit port (development branch)
+## Hosted 64-bit port (0.1.0-rc1)
 
 The hosted LP64 runtime is integrated from [inferno64](https://github.com/caerwynj/inferno64)
 at `fa75e9c6` (plus the image-width fix `41d30413` and modern C compiler
 fixes), rather than merging its unrelated application and repository changes.
 The original native kernels, 32-bit binaries, resource tree and applications
-remain in the repository. This development branch changes shared runtime
+remain in the repository. This hosted branch changes shared runtime
 structures: **legacy 32-bit and native builds have not been qualified on it**.
 Use the original master branch for those builds.
 
@@ -105,10 +105,11 @@ INFERNO_TEST_TK=1 tests/hosted64/smoke.sh
 Look for `HOSTED64-TK-CANVAS PASS` and, on JIT-enabled hosted targets,
 `HOSTED64-TK-CANVAS-JIT PASS`. Native macOS Files verification passed.
 
-### Apple Silicon JIT (opt-in)
+### Apple Silicon JIT (enabled by default)
 
-On a fresh native Apple Silicon build, enable native scalar blocks with
-`-c1` (the default remains interpreted Dis, `-c0`):
+On Apple Silicon, the hybrid JIT is selected automatically. Use `-c0`
+for interpreted Dis, `-c1` to explicitly enable JIT, or `-c2` for native
+execution diagnostics:
 
 ```sh
 MacOSX/arm64/bin/emu -c1 -r "$PWD" /dis/wm/wm.dis
@@ -152,11 +153,48 @@ diagnostics for branches, shifts, division and real arithmetic, tests
 compiler hints and explicit loading, and runs existing Shell, exception,
 and Tk probes in both modes.
 
-If MAP_JIT is unavailable (for example due to signing policy), use `-c0`
-with modules that do not explicitly require compilation.
-The standard development command-line build does not enable hardened
-runtime or additional signing entitlements. Native JIT qualification is
-pending until the Apple Silicon smoke tests pass.
+If MAP_JIT is unavailable (for example due to signing policy), automatic
+selection warns and falls back to the interpreter. Explicit `-c1` fails
+with a diagnostic in that case; use `-c0` with modules that do not explicitly
+require compilation. The standard command-line build does not enable
+hardened runtime or additional signing entitlements. The expanded hybrid
+JIT was confirmed working by the physical Apple Silicon tester; new
+default selection and release packaging are checked by the release suite.
+
+### Build and package a release candidate
+
+On the target native host, from the committed source checkout:
+
+```sh
+./release-hosted64.sh ../release-out             # console only
+./release-hosted64.sh --x11 ../release-out       # console + X11
+```
+
+The script performs a fresh build, verifies the relocated installation,
+runs the benchmark, extracts the archive into a third directory and
+checks startup again. It writes versioned tar.gz archives, SHA-256
+file checksums, and smoke/benchmark logs. Build and packaging are also
+available through the Hosted 64-bit GitHub Actions workflow. The X11
+variant requires XQuartz on macOS; the console variant does not.
+
+After extraction, use `./run-inferno`, `./run-inferno -c0`, or (X11 variant)
+`./run-inferno-wm`. The latter accepts emulator options such as `-c0`.
+Use `./run-limbo` to compile programs against the packaged modules.
+No rebuild is required for normal use; Xcode command line tools are
+needed to rerun the native encoder smoke checks.
+
+To repeat timings in a built or extracted tree:
+
+```sh
+tests/hosted64/benchmark.sh 5
+```
+
+Three deterministic workloads (scalar, real, array/scalar) run two
+million iterations each in both modes. Raw samples, checksums, medians
+and speedups are emitted. See [RELEASE-NOTES.md](RELEASE-NOTES.md)
+for release details and the initial Linux AMD64 comparison. Apple
+Silicon measurements must be collected on the native host; the
+AMD64 figures do not represent the Apple hybrid JIT.
 
 ### Status and boundaries
 
@@ -170,11 +208,10 @@ pending until the Apple Silicon smoke tests pass.
   semaphores), acquire/release locking, floating-point environment and
   cache synchronisation, and POSIX console host are implemented. The native
   console build and execution have been confirmed by the Apple Silicon tester;
-  full runtime and graphical regression verification remains pending.
-* The Darwin ARM64 hybrid JIT is implemented for opt-in testing with
-  `-c1`. Its encoder and interpreted reference results pass on Linux AMD64;
-  the initial scalar JIT and Files fix have been verified by the Apple Silicon
-  tester. Expanded native lowering still requires the new smoke suite on Apple Silicon.
+  Shell, Manual and Files have been verified with XQuartz.
+* Darwin ARM64: native hybrid JIT validated by the Apple Silicon tester;
+  automatic JIT selection is enabled in the 0.1.0-rc1 candidate. The
+  native release smoke suite checks selection and override behavior.
 * Linux ARM64 uses the inferno64 ARM64 JIT sources but is not yet verified.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto

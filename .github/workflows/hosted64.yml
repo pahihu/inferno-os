@@ -13,9 +13,33 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-14]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: uname -a
-      - name: Build and verify native tools, emulator and Dis
-        run: ./build-hosted64.sh "$RUNNER_TEMP/inferno64"
+      - name: Build, verify, benchmark and package native console
+        run: ./release-hosted64.sh "$RUNNER_TEMP/hosted64-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hosted64-console-${{ matrix.os }}
+          path: ${{ runner.temp }}/hosted64-release/
+          if-no-files-found: error
+  apple-x11:
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require Apple Silicon and install XQuartz SDK
+        run: |
+          test "$(uname -m)" = arm64
+          if [ ! -f /opt/X11/include/X11/Xlib.h ]; then
+            brew install --cask xquartz
+          fi
+          test -f /opt/X11/include/X11/Xlib.h
+      - name: Build, verify, benchmark and package X11 plus console
+        run: ./release-hosted64.sh --x11 "$RUNNER_TEMP/hosted64-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hosted64-x11-macos-arm64
+          path: ${{ runner.temp }}/hosted64-release/
+          if-no-files-found: error

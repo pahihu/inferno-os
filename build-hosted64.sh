@@ -20,12 +20,13 @@ case "$dest" in *[[:space:]]*) echo 'build path must contain no whitespace' >&2;
 if [ -e "$dest" ] || [ -L "$dest" ]; then echo "build directory already exists: $dest" >&2; exit 1; fi
 mkdir "$dest"
 # Export a committed revision only; never use the legacy/dis binaries in it.
-git -C "$src" archive HEAD | tar -xf - -C "$dest"
+revision=$(git -C "$src" rev-parse HEAD)
+git -C "$src" archive "$revision" | tar -xf - -C "$dest"
 cd "$dest"
 ROOT=$PWD
 export ROOT objtype
 # 64-bit Limbo changes the Dis frame/descriptor ABI, not just the host binary.
-find dis -type f \( -name '*.dis' -o -name '*.sbl' \) -delete
+find . -type f \( -name '*.dis' -o -name '*.sbl' \) -delete
 # Retain the directory hierarchy (including empty mountpoints).
 awk -v root="$ROOT" -v host="$host" -v cpu="$objtype" '
     /^ROOT=/ { print "ROOT="root; next }
@@ -47,10 +48,9 @@ do
 done
 tests/hosted64/x11-mkflags.sh
 mk mkdirs
-if [ "$mode" = console ]; then
-    (cd "emu/$host"; mk CONF=emu-headless X11LIBS= install)
-    cp "$bin/emu-headless" "$bin/emu"
-else
+(cd "emu/$host"; mk CONF=emu-headless X11LIBS= install)
+cp "$bin/emu-headless" "$bin/emu"
+if [ "$mode" = x11 ]; then
     if [ "$host" = MacOSX ]; then
         x11=${X11_PREFIX:-/opt/X11}
         case "$x11" in *[[:space:]]*) echo 'X11_PREFIX must contain no whitespace' >&2; exit 1;; esac
@@ -73,4 +73,9 @@ if [ "$mode" = x11 ]; then
     done
 fi
 tests/hosted64/smoke.sh
+if [ "$mode" = x11 ]; then
+    INFERNO_SMOKE_EMU=emu-headless tests/hosted64/smoke.sh
+fi
+tree=$(git -C "$src" rev-parse "$revision^{tree}")
+printf 'revision=%s\ntree=%s\nplatform=%s/%s\nmode=%s\n' "$revision" "$tree" "$host" "$objtype" "$mode" > HOSTED64-BUILD
 printf '\nStart Inferno: %s/emu -r %s\n' "$bin" "$ROOT"

@@ -29,6 +29,7 @@ extern	int	mflag;
 	int	xtblbit;
 	ulong	displaychan;
 #ifdef MACOSX_ARM64
+static int compileoption;
 char *cputype = "arm64";
 #elif defined(LINUX_AMD64)
 char *cputype = "amd64";
@@ -146,6 +147,9 @@ option(int argc, char *argv[], void (*badusage)(void))
 		if (!isnum(cp))
 			badusage();
 		cflag = atoi(cp);
+#ifdef MACOSX_ARM64
+		compileoption = 1;
+#endif
 		if(cflag < 0|| cflag > 9)
 			usage();
 		break;
@@ -259,6 +263,9 @@ main(int argc, char *argv[])
 	/* set default root now, so either $EMU or -r can override it later */
 	if((p = getenv("INFERNO")) != nil || (p = getenv("ROOT")) != nil)
 		strecpy(rootdir, rootdir+sizeof(rootdir), p);
+#ifdef MACOSX_ARM64
+	cflag = 1;  /* qualified default; environment and command line may override */
+#endif
 	opt = getenv("EMU");
 	if(opt != nil && *opt != '\0') {
 		enva[0] = "emu";
@@ -269,8 +276,12 @@ main(int argc, char *argv[])
 	option(argc, argv, usage);
 #ifdef MACOSX_ARM64
 	if(cflag && !arm64jitinit()){
-		fprint(2, "ARM64 JIT: MAP_JIT unavailable; run with -c0\n");
-		exits("JIT unavailable");
+		if(compileoption){
+			fprint(2, "ARM64 JIT: MAP_JIT unavailable; run with -c0\n");
+			exits("JIT unavailable");
+		}
+		fprint(2, "ARM64 JIT: MAP_JIT unavailable; using interpreter\n");
+		cflag = 0;
 	}
 #endif
 	eve = strdup("inferno");
