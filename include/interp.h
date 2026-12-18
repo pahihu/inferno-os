@@ -297,6 +297,9 @@ struct Module
 	Handler*	htab;	/* Exception handler table */
 	uintptr*	pctab;	/* dis pc to code pc when compiled */
 	void*	dlm;		/* dynamic C module */
+#ifdef MACOSX_ARM64
+	void*	jit;	/* immutable native leaf blocks, Dis text retained */
+#endif
 };
 
 struct Modl
@@ -408,6 +411,12 @@ extern	void*		checktype(void*, Type*, char*, int);
 extern	void		cmovw(void*, void*);
 extern	Channel*	cnewc(Type*, void (*)(void), int);
 extern	int		compile(Module*, int, Modlink*);
+#ifdef MACOSX_ARM64
+extern int arm64jitinit(void);
+extern int arm64jitcompile(Module*);
+extern int arm64jitrun(Module*, int, int);
+extern void arm64jitfree(Module*);
+#endif
 extern	void		cqadd(Progq**, Prog*);
 extern	void		cqdel(Progq**);
 extern	void		cqdelp(Progq**, Prog*);

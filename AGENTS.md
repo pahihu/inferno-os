@@ -5,7 +5,8 @@
   objects on the LP64 runtime or commit locally rebuilt Dis binaries.
 - Run tests/hosted64/smoke.sh on every hosted target after rebuilding, and
   write new regressions before changing compiler, GC, scheduler or ABI code.
-- Darwin ARM64 initially runs interpreted Dis. Do not enable the JIT by
-  making ordinary heap pages executable. Use a dedicated macOS JIT allocation
-  design, then verify on native hardware.
+- Darwin ARM64 defaults to interpreted Dis; opt-in hybrid JIT uses native
+  scalar leaf blocks. Keep ordinary heap pages non-executable. Publish code
+  through the dedicated MAP_JIT arena, and keep complex operations and Dis PCs
+  in the interpreter until their native lowering is qualified on hardware.
 - Do not claim legacy targets or GUI paths pass unless they have been tested.

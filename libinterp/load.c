@@ -611,6 +611,15 @@ parsemod(char *path, uchar *code, u32 length, Dir *dir)
 		m->entryt = m->type[entryt];
 	}
 
+#ifdef MACOSX_ARM64
+	/* Leaf-block JIT keeps Dis PCs; it is not the full native translator. */
+	if(m->rt & MUSTCOMPILE){
+		kwerrstr("full native compiler required");
+		goto bad;
+	}
+	if(cflag && !(m->rt & DONTCOMPILE) && !arm64jitcompile(m) && cflag > 1)
+		print("ARM64 JIT: %s using interpreter (code allocation failed)\n", m->name);
+#else
 	if(cflag) {
 		if((m->rt&DONTCOMPILE) == 0 && !dontcompile)
 			compile(m, isize, nil);
@@ -622,6 +631,7 @@ parsemod(char *path, uchar *code, u32 length, Dir *dir)
 			goto bad;
 		}
 	}
+#endif
 
 	m->path = strdup(path);
 	if(m->path == nil) {
@@ -688,6 +698,9 @@ freemod(Module *m)
 		free(m->type);
 	}
 	free(m->name);
+#ifdef MACOSX_ARM64
+	arm64jitfree(m);
+#endif
 	free(m->prog);
 	free(m->path);
 	free(m->pctab);

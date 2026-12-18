@@ -13,3 +13,6 @@ LDFLAGS=
 SYSLIBS=-lm
 YACC=iyacc
 YFLAGS=-d
+
+# The Darwin hybrid JIT is linked only into libinterp.
+JITFILES=jit-arm64.$O

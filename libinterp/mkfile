@@ -5,6 +5,7 @@ LIB=libinterp.a
 OFILES=\
 	alt.$O\
 	comp-$OBJTYPE.$O\
+	$JITFILES\
 	conv.$O\
 	crypt.$O\
 	dec.$O\
@@ -92,6 +93,8 @@ keyringif.h:D:	$MODULES keyringif.m
 
 bench.h:D:../module/bench.m
 	rm -f $target && limbo -a -I../module ../module/bench.m > $target
+
+jit-arm64.$O:	jit-arm64-emit.h
 
 xec.$O:		optab.h  $ROOT/include/pool.h
 tk.$O:		$ROOT/include/tk.h  $ROOT/include/pool.h

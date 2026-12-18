@@ -432,6 +432,13 @@ Loader_compile(void *a)
 		kwerrstr("compiled module");
 		return;
 	}
+#ifdef MACOSX_ARM64
+	if(cflag || f->flag){
+		/* Keep Loader's native-PC/compiled contract; leaf JIT is transparent. */
+		kwerrstr("full native compiler unavailable");
+		return;
+	}
+#endif
 	*f->ret = 0;
 	m->origmp = f->mp->MP;
 	if(cflag || f->flag)

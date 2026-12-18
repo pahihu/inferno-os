@@ -72,8 +72,7 @@ Build a separate GUI candidate with:
 The X11 configuration uses the existing portable Inferno drawing backend,
 not the obsolete Carbon/QuickTime implementation. On Apple Silicon the
 XQuartz build, window manager startup, Shell and Manual have been confirmed.
-A startup exception dispatch failure was reproduced and repaired on Linux
-AMD64; native macOS retesting of that fix is pending.
+The startup exception dispatch fix has also been confirmed on native macOS.
 The console build does not require either X11 or XQuartz.
 
 Always start the emulator from the staging directory (the directory passed to
@@ -93,6 +92,41 @@ interpreter instruction now prints its module path and instruction number
 (or a PC outside the module text) before reporting the normal Dis exception.
 Include that diagnostic and the smoke-test output when reporting a failure.
 
+### Experimental Apple Silicon JIT
+
+On a fresh native Apple Silicon build, enable native scalar blocks with
+`-c1` (the default remains interpreted Dis, `-c0`):
+
+```sh
+MacOSX/arm64/bin/emu -c1 -r "$PWD" /dis/wm/wm.dis
+```
+
+For a console build omit the last argument. Use `-c2` to print a diagnostic
+when a module first actually executes a native block. The smoke suite checks
+the arithmetic result and this execution diagnostic on Apple Silicon and
+then reruns the runtime, Shell and exception probes in JIT mode.
+
+The Darwin implementation uses a single bounded 64 MiB MAP_JIT arena with
+recycled module allocations. Code is generated in ordinary writable memory,
+copied with per-thread JIT write permission, restored to executable, non-writable access, and instruction caches are invalidated before publication.
+Normal heap memory is never executable on Darwin.
+
+This is a **hybrid block JIT**, not the original full-module ARM64
+translator. Direct integer/byte/big moves, add/subtract/multiply, bitwise
+operations and byte conversions can run as native AArch64 leaf blocks.
+Calls, channels, memory allocation, indirect operands, branches, exceptions,
+floating point and other operations use the existing interpreter. Dis PCs
+and debugger/GC semantics are preserved. Modules marked MUSTCOMPILE and
+explicit full native compilation through Loader.compile remain unsupported.
+The original ARM64 native-PC translator contains unfinished control flow
+and range-dependent C calls and is not enabled on Darwin. The Linux AMD64
+and original Linux ARM64 paths are unchanged.
+
+If MAP_JIT is unavailable (for example due to signing policy), use `-c0`.
+The standard development command-line build does not enable hardened
+runtime or additional signing entitlements. Native JIT qualification is
+pending until the Apple Silicon smoke tests pass.
+
 ### Status and boundaries
 
 * Linux AMD64: native toolchain, emulator, freshly compiled Limbo command,
@@ -106,10 +140,9 @@ Include that diagnostic and the smoke-test output when reporting a failure.
   cache synchronisation, and POSIX console host are implemented. The native
   console build and execution have been confirmed by the Apple Silicon tester;
   full runtime and graphical regression verification remains pending.
-* The Darwin ARM64 build deliberately uses interpreted Dis only. It rejects
-  `-c1` etc. rather than allocating writable/executable memory. Porting the
-  ARM64 JIT to macOS requires dedicated MAP_JIT arenas, write-protection
-  transitions, instruction-cache handling and expanded JIT tests.
+* The Darwin ARM64 hybrid JIT is implemented for opt-in testing with
+  `-c1`. Its encoder and interpreted reference results pass on Linux AMD64;
+  native ARM64 machine-code execution has not yet been verified.
 * Linux ARM64 uses the inferno64 ARM64 JIT sources but is not yet verified.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto

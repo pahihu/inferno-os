@@ -3,6 +3,17 @@
 #include "interp.h"
 #include "raise.h"
 
+#ifdef MACOSX_ARM64
+/* Darwin uses jit-arm64.c; full native PC translation is not qualified. */
+void (*comvec)(void);
+int
+compile(Module *m, int size, Modlink *ml)
+{
+	USED(m); USED(size); USED(ml);
+	return 0;
+}
+#else
+
 /*
  * to do:
  *	eliminate litpool?
@@ -2439,3 +2450,5 @@ bad:
 	free(tmp);
 	return 0;
 }
+
+#endif /* MACOSX_ARM64 */

@@ -1771,6 +1771,9 @@ xec(Prog *p)
 	int op, prevop = -1;
 	uintptr pc, base, offset;
 	Inst *prevpc = nil, *prevbase = nil;
+#ifdef MACOSX_ARM64
+	int native;
+#endif
 
 	R = p->R;
 	R.MP = R.M->MP;
@@ -1800,6 +1803,18 @@ xec(Prog *p)
 				print("Previous Dis instruction: PC %p text %p opcode %d\n", prevpc, prevbase, prevop);
 			error(exOp);
 		}
+#ifdef MACOSX_ARM64
+		/* Preserve scheduler quanta and Dis exception/debugger PCs. */
+		if(cflag && R.M->m->jit != nil &&
+		   (native = arm64jitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC)) > 0){
+			prevpc = R.PC+native-1;
+			prevbase = R.M->prog;
+			prevop = prevpc->op;
+			R.PC += native;
+			R.IC -= native-1;
+			continue;
+		}
+#endif
 		op = R.PC->op;
 		if(op == INOP || op >= MAXDIS) {
 			print("Dis fault: %s (%s): instruction %d opcode %d address mode %.2ux\n",

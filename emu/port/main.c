@@ -146,12 +146,6 @@ option(int argc, char *argv[], void (*badusage)(void))
 		if (!isnum(cp))
 			badusage();
 		cflag = atoi(cp);
-#ifdef MACOSX_ARM64
-		if(cflag != 0) {
-			fprint(2, "JIT is not supported on macOS arm64\n");
-			exits("JIT unavailable");
-		}
-#endif
 		if(cflag < 0|| cflag > 9)
 			usage();
 		break;
@@ -273,6 +267,12 @@ main(int argc, char *argv[])
 		option(envc, enva, envusage);
 	}
 	option(argc, argv, usage);
+#ifdef MACOSX_ARM64
+	if(cflag && !arm64jitinit()){
+		fprint(2, "ARM64 JIT: MAP_JIT unavailable; run with -c0\n");
+		exits("JIT unavailable");
+	}
+#endif
 	eve = strdup("inferno");
 
 	opt = "interp";
