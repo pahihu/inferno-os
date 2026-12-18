@@ -50,7 +50,11 @@ for d in dis acme appl doc fonts icons include keydb lib locale mail man mnt mod
 done
 find "$pkg/appl" -type f \( -name '*.dis' -o -name '*.sbl' \) -delete
 cp -R "$stage/$platform/include" "$pkg/$platform/"
+# Retain the native emitter sources used by the relocated ABI smoke tests.
 cp "$stage/libinterp/jit-arm64-emit.h" "$stage/libinterp/NOTICE" "$pkg/libinterp/"
+if [ "$platform" = Linux/amd64 ]; then
+    cp "$stage/libinterp/comp-amd64.c" "$pkg/libinterp/"
+fi
 for f in emu emu-headless limbo mk iyacc ndate; do
     cp "$stage/$platform/bin/$f" "$pkg/$platform/bin/"
 done
