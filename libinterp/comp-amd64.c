@@ -434,6 +434,27 @@ bra(uintptr dst, int op)
 	gen2(op, (3<<6)|(2<<3)|RAX);	// CALL* AX
 }
 
+/*
+ * Generated-to-C calls must obey the SysV AMD64 stack alignment.
+ * A macro can be called from Dis code or from a generated type destructor,
+ * so its incoming stack depth is not necessarily the same.  RBP is
+ * callee-saved by C; preserve it and restore the exact incoming RSP.
+ */
+static void
+alignedcall(uintptr dst)
+{
+	genb(Opushl+RBP);
+	rex();
+	gen2(Ostw, (3<<6)|(RSP<<3)|RBP); /* MOV RSP, RBP */
+	rex();
+	gen2(0x83, (3<<6)|(4<<3)|RSP); /* AND $-16, RSP */
+	genb(0xf0);
+	bra(dst, Ocall);
+	rex();
+	gen2(Ostw, (3<<6)|(RBP<<3)|RSP); /* MOV RBP, RSP */
+	genb(Opopl+RBP);
+}
+
 static void
 rbra(uintptr dst, int op)
 {
@@ -1687,7 +1708,7 @@ macfrp(void)
 	con((uintptr)&R, RTMP);			// MOV  $R, RTMP
 	modrm(Ostw, O(REG, FP), RTMP, RFP);	// MOVL	RFP, R.FP
 	modrm(Ostw, O(REG, s), RTMP, RAX);	// MOVL	RAX, R.s
-	bra((uintptr)rdestroy, Ocall);		// CALL rdestroy
+	alignedcall((uintptr)rdestroy);		// CALL rdestroy
 	con((uintptr)&R, RTMP);			// MOVL	$R, RTMP
 	modrm(Oldw, O(REG, FP), RTMP, RFP);	// MOVL	R.MP, RMP
 	modrm(Oldw, O(REG, MP), RTMP, RMP);	// MOVL R.FP, RFP
@@ -1848,7 +1869,7 @@ macfram(void)
 
 	modrm(Ostw, O(REG, s), RTMP, RTA);
 	modrm(Ostw, O(REG, FP), RTMP, RFP);	// MOVL	RFP, R.FP
-	bra((uintptr)extend, Ocall);		// CALL	extend
+	alignedcall((uintptr)extend);		// CALL	extend
 	con((uintptr)&R, RTMP);
 	modrm(Oldw, O(REG, FP), RTMP, RFP);	// MOVL	R.MP, RMP
 	modrm(Oldw, O(REG, MP), RTMP, RMP);	// MOVL R.FP, RFP
@@ -1873,7 +1894,7 @@ macmfra(void)
 	modrm(Ostw, O(REG, FP), RTMP, RFP);
 	modrm(Ostw, O(REG, s), RTMP, RAX);	// Save type
 	modrm(Ostw, O(REG, d), RTMP, RTA);	// Save destination
-	bra((uintptr)rmfram, Ocall);		// CALL rmfram
+	alignedcall((uintptr)rmfram);		// CALL rmfram
 	con((uintptr)&R, RTMP);			// MOVL	$R, RTMP
 	modrm(Oldw, O(REG, FP), RTMP, RFP);
 	modrm(Oldw, O(REG, MP), RTMP, RMP);

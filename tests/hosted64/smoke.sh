@@ -95,6 +95,10 @@ if [ "$platform" = MacOSX/arm64 ]; then
     printf '%s\n' "HOSTED64-ARM64-JIT-RUNTIME PASS"
 fi
 if [ "$platform" = Linux/amd64 ]; then
+    cc -std=gnu11 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
+        tests/hosted64/jit-amd64-abi.c -o "$ROOT/tmp/hosted64-jit-amd64-abi"
+    "$ROOT/tmp/hosted64-jit-amd64-abi"
     out=$("$emu" -r "$ROOT" -c1 /dis/echo.dis HOSTED64-JIT </dev/null)
     printf '%s\n' "$out"
     test "$out" = "HOSTED64-JIT"
