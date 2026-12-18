@@ -21,8 +21,15 @@ test "$out" = "HOSTED64-SHELL"
 out=$("$bin/emu" -r "$ROOT" -d /tmp/hosted64-wmsh-probe.dis </dev/null)
 printf '%s\n' "$out"
 test "$out" = "HOSTED64-WMSHELL PASS"
+"$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-exception-probe.dis" tests/hosted64/exception-probe.b
+out=$("$bin/emu" -r "$ROOT" -d /tmp/hosted64-exception-probe.dis </dev/null)
+printf '%s\n' "$out"
+test "$out" = "HOSTED64-EXCEPTION PASS"
 if [ "$platform" = Linux/amd64 ]; then
     out=$("$bin/emu" -r "$ROOT" -c1 /dis/echo.dis HOSTED64-JIT </dev/null)
     printf '%s\n' "$out"
     test "$out" = "HOSTED64-JIT"
+    out=$("$bin/emu" -r "$ROOT" -c1 -d /tmp/hosted64-exception-probe.dis </dev/null)
+    test "$out" = "HOSTED64-EXCEPTION PASS"
+    printf '%s\n' "HOSTED64-JIT-EXCEPTION PASS"
 fi

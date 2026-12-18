@@ -64,7 +64,8 @@ newestring(char *estr)
 	return s;
 }
 
-#define NOPC	0xffffffff
+/* Dis encodes a missing default handler as the signed operand -1. */
+#define NOPC	((uintptr)-1)
 
 #define FRTYPE(f)	((f)->t == nil ? SEXTYPE(f)->reg.TR : (f)->t)
 
@@ -127,9 +128,10 @@ handler(char *estr)
 						goto found;
 					}
 				}
-				newpc = e->pc;
-				if(newpc != NOPC)
+				if(e->pc != NOPC){
+					newpc = e->pc;
 					goto found;
+				}
 			}
 		}
 		if(!str && fp != R.FP){		/* becomes a string exception in immediate caller */

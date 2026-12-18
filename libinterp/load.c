@@ -569,7 +569,9 @@ parsemod(char *path, uchar *code, u32 length, Dir *dir)
 			h->pc1 = operand(isp);
 			h->pc2 = operand(isp);
 			descid = operand(isp);
-			if(n != -1)
+			/* -1 means no locals need clearing when the handler runs. */
+			h->t = nil;
+			if(descid != -1)
 				h->t = m->type[descid];
 			n = operand(isp); /* no of labels */
 			h->ne = n>>16;

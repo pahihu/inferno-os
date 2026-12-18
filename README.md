@@ -71,8 +71,9 @@ Build a separate GUI candidate with:
 
 The X11 configuration uses the existing portable Inferno drawing backend,
 not the obsolete Carbon/QuickTime implementation. On Apple Silicon the
-XQuartz build and window manager startup have been confirmed; the windowed
-Shell has reported an illegal Dis instruction and is still under investigation.
+XQuartz build, window manager startup, Shell and Manual have been confirmed.
+A startup exception dispatch failure was reproduced and repaired on Linux
+AMD64; native macOS retesting of that fix is pending.
 The console build does not require either X11 or XQuartz.
 
 Always start the emulator from the staging directory (the directory passed to
@@ -85,7 +86,9 @@ MacOSX/arm64/bin/emu -r "$PWD" /dis/wm/wm.dis
 
 For Shell failures, run `tests/hosted64/smoke.sh` from that directory first.
 The `HOSTED64-WMSHELL PASS` test exercises a private `/dev/cons` served
-through `file2chan`, without requiring the window manager. An illegal
+through `file2chan`, without requiring the window manager. The
+`HOSTED64-EXCEPTION PASS` test checks exception propagation, handler
+matching, wildcards, typed exceptions and locals cleanup. An illegal
 interpreter instruction now prints its module path and instruction number
 (or a PC outside the module text) before reporting the normal Dis exception.
 Include that diagnostic and the smoke-test output when reporting a failure.
@@ -94,7 +97,9 @@ Include that diagnostic and the smoke-test output when reporting a failure.
 
 * Linux AMD64: native toolchain, emulator, freshly compiled Limbo command,
   records, channels, arrays, 64-bit big arithmetic, host file I/O, shell
-  pipeline, private file2chan Shell console, and a simple JIT command are covered by the smoke suite.
+  pipeline, private file2chan Shell console, exception dispatch and a simple
+  JIT command are covered by the smoke suite. Exception dispatch is also
+  verified with the AMD64 JIT enabled.
 * macOS ARM64: native Mach-O build configuration, Darwin thread waiting
   (counted condition variable rather than unsupported unnamed POSIX
   semaphores), acquire/release locking, floating-point environment and
