@@ -24,6 +24,22 @@ jobs:
           name: hosted64-console-${{ matrix.os }}
           path: ${{ runner.temp }}/hosted64-release/
           if-no-files-found: error
+  linux-x11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install X11 SDK and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev xvfb xauth
+      - name: Build, verify, benchmark and package X11 plus console
+        run: xvfb-run -a env INFERNO_TEST_TK=1 ./release-hosted64.sh --x11 "$RUNNER_TEMP/hosted64-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hosted64-x11-linux-amd64
+          path: ${{ runner.temp }}/hosted64-release/
+          if-no-files-found: error
   apple-x11:
     runs-on: macos-14
     timeout-minutes: 30

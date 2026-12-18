@@ -13,6 +13,10 @@ string is retained; HOSTED64-VERSION identifies this distribution.
   (modules explicitly requiring native compilation are an exception).
 - Dedicated MAP_JIT executable arena; ordinary heap remains non-executable.
 - Linux AMD64 hosted runtime retains its previous default.
+- Post-RC1 Linux allocator fix: namespace lib9's `strdup` on hosted
+  AMD64/ARM64 so X11 and other ELF shared libraries use libc's matching
+  allocation/free pair. The smoke suite now tests this with a preloaded
+  native shared library, without needing an X server.
 - All packaged Dis modules are rebuilt from sources, including Acme
   applications when building X11. No old 32-bit Dis modules are packaged.
 

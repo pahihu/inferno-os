@@ -62,6 +62,11 @@ staged build removes old Dis modules before building the new ones.
 ### Optional GUI
 
 On Linux, install the X11 and Xext development headers and libraries.
+On Ubuntu, these are `libx11-dev` and `libxext-dev`. A virtual display
+(`xvfb` and `xauth`) can be used for automated X11 regression tests.
+The Linux smoke suite prints `HOSTED64-HOST-ALLOCATOR PASS` after
+checking that native shared libraries use the system allocator rather
+than Inferno's private string allocation routine.
 On macOS, install XQuartz (headers and libraries under /opt/X11), and start it.
 Build a separate GUI candidate with:
 

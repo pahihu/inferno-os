@@ -19,6 +19,14 @@ cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinter
     tests/hosted64/jit-emit.c -o "$ROOT/tmp/hosted64-jit-emit"
 "$ROOT/tmp/hosted64-jit-emit"
 "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-probe.dis" tests/hosted64/probe.b
+# An ELF shared library must not bind strdup to Inferno's private allocator.
+# Test this without X11 headers, a display server, or particular NSS modules.
+if [ "$(uname -s)" = Linux ]; then
+    cc -std=gnu11 -shared -fPIC tests/hosted64/host-allocator.c -o "$ROOT/tmp/hosted64-host-allocator.so"
+    out=$(LD_PRELOAD="$ROOT/tmp/hosted64-host-allocator.so" "$emu" -r "$ROOT" -c0 -d /tmp/hosted64-probe.dis </dev/null)
+    test "$out" = "HOSTED64 PASS"
+    printf '%s\n' "HOSTED64-HOST-ALLOCATOR PASS"
+fi
 out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-probe.dis </dev/null)
 printf '%s\n' "$out"
 test "$out" = "HOSTED64 PASS"

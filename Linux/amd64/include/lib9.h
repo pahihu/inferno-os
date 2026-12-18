@@ -98,6 +98,11 @@ typedef signed char s8;
  */
 
 extern	char*	strecpy(char*, char*, char*);
+/* Inferno strdup returns private-pool memory in emu.  Never export it
+ * as libc strdup: ELF shared libraries (e.g. X11) free with libc free.
+ * As with malloc/free below, keep callers in the Inferno allocator domain.
+ */
+#define strdup infstrdup
 extern	char*	strdup(const char*);
 extern	int	cistrncmp(char*, char*, int);
 extern	int	cistrcmp(char*, char*);

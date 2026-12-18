@@ -25,6 +25,9 @@
 #undef free
 #undef calloc
 #undef realloc
+/* Keep Inferno's strdup mapping: clipread() hands its result to
+ * devsnarf, which releases it with Inferno's free, not libc free.
+ */
 
 #define Colormap	XColormap
 #define Cursor		XCursor
