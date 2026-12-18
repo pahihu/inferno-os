@@ -612,12 +612,14 @@ parsemod(char *path, uchar *code, u32 length, Dir *dir)
 	}
 
 #ifdef MACOSX_ARM64
-	/* Leaf-block JIT keeps Dis PCs; it is not the full native translator. */
+	/* A required module must obtain native code, even when automatic
+	 * compilation is off. DONTCOMPILE suppresses automatic JIT only. */
 	if(m->rt & MUSTCOMPILE){
-		kwerrstr("full native compiler required");
-		goto bad;
-	}
-	if(cflag && !(m->rt & DONTCOMPILE) && !arm64jitcompile(m) && cflag > 1)
+		if(!arm64jitcompile(m) || m->jit == nil){
+			kwerrstr("native JIT required");
+			goto bad;
+		}
+	}else if(cflag && !(m->rt & DONTCOMPILE) && !arm64jitcompile(m) && cflag > 1)
 		print("ARM64 JIT: %s using interpreter (code allocation failed)\n", m->name);
 #else
 	if(cflag) {

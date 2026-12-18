@@ -103,9 +103,9 @@ INFERNO_TEST_TK=1 tests/hosted64/smoke.sh
 ```
 
 Look for `HOSTED64-TK-CANVAS PASS` and, on JIT-enabled hosted targets,
-`HOSTED64-TK-CANVAS-JIT PASS`. Native macOS Files verification is pending.
+`HOSTED64-TK-CANVAS-JIT PASS`. Native macOS Files verification passed.
 
-### Experimental Apple Silicon JIT
+### Apple Silicon JIT (opt-in)
 
 On a fresh native Apple Silicon build, enable native scalar blocks with
 `-c1` (the default remains interpreted Dis, `-c0`):
@@ -125,17 +125,35 @@ copied with per-thread JIT write permission, restored to executable, non-writabl
 Normal heap memory is never executable on Darwin.
 
 This is a **hybrid block JIT**, not the original full-module ARM64
-translator. Direct integer/byte/big moves, add/subtract/multiply, bitwise
-operations and byte conversions can run as native AArch64 leaf blocks.
-Calls, channels, memory allocation, indirect operands, branches, exceptions,
-floating point and other operations use the existing interpreter. Dis PCs
-and debugger/GC semantics are preserved. Modules marked MUSTCOMPILE and
-explicit full native compilation through Loader.compile remain unsupported.
-The original ARM64 native-PC translator contains unfinished control flow
-and range-dependent C calls and is not enabled on Darwin. The Linux AMD64
-and original Linux ARM64 paths are unchanged.
+translator. Native blocks cover direct integer/byte/big moves, arithmetic
+(including guarded division/remainder and shifts), bitwise operations,
+scalar conversions, double-precision arithmetic/negation, and direct
+integer, byte, big and real comparisons and jumps. Branches return a
+validated Dis PC to the dispatcher. Guard failure reexecutes only the
+untouched instruction in the interpreter, never prior side effects.
+Floating-point arithmetic is isolated at a precise Dis exception PC.
 
-If MAP_JIT is unavailable (for example due to signing policy), use `-c0`.
+Calls, channels, memory allocation, pointer/GC operations, indirect operands,
+strings, complex cases, and conversions with exception-sensitive rounding
+continue to use the existing interpreter. Dis PCs and debugger/GC semantics
+are preserved. The original native-PC translator is not enabled on Darwin.
+The Linux AMD64 and original Linux ARM64 paths are unchanged.
+
+`MUSTCOMPILE` (`limbo -c`) requires native code for the module even with
+automatic JIT selection disabled; failure to obtain native blocks is an
+error. `DONTCOMPILE` (`limbo -C`) suppresses automatic JIT selection.
+Explicit `Loader.compile(mp, 1)` can enable the hybrid compiler for a
+module, overriding the automatic hint. Unlike the native-PC translator,
+the hybrid compiler retains the original Dis instructions for inspection.
+
+The smoke suite checks the encoder on every host and the emitted machine
+code itself on Apple Silicon. It also requires actual native execution
+diagnostics for branches, shifts, division and real arithmetic, tests
+compiler hints and explicit loading, and runs existing Shell, exception,
+and Tk probes in both modes.
+
+If MAP_JIT is unavailable (for example due to signing policy), use `-c0`
+with modules that do not explicitly require compilation.
 The standard development command-line build does not enable hardened
 runtime or additional signing entitlements. Native JIT qualification is
 pending until the Apple Silicon smoke tests pass.
@@ -155,7 +173,8 @@ pending until the Apple Silicon smoke tests pass.
   full runtime and graphical regression verification remains pending.
 * The Darwin ARM64 hybrid JIT is implemented for opt-in testing with
   `-c1`. Its encoder and interpreted reference results pass on Linux AMD64;
-  native ARM64 machine-code execution has not yet been verified.
+  the initial scalar JIT and Files fix have been verified by the Apple Silicon
+  tester. Expanded native lowering still requires the new smoke suite on Apple Silicon.
 * Linux ARM64 uses the inferno64 ARM64 JIT sources but is not yet verified.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto

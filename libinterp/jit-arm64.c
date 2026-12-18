@@ -24,10 +24,12 @@ struct JitEntry {
 	uint off;       /* byte offset into immutable executable block */
 	uint fp, mp;    /* bounds of frame and module accesses */
 	int n;          /* Dis instructions through the common block return */
+	int kind, features;
+	Inst *target;   /* validated Dis target of a branch terminator */
 };
 struct JitModule {
 	int slot, slots;
-	int reported;
+	int reported, features;
 	JitEntry entry[1];
 };
 
@@ -89,6 +91,25 @@ arm64jitfree(Module *m)
 	free(j);
 }
 
+/* The loader has already relocated immediate Dis branch targets. Validate
+ * again here before accepting them in the native entry table. */
+static int
+jitencode(Module *m, int index, JitEmit *e)
+{
+	uintptr pc, base, off;
+	if(!jitemit(&m->prog[index], e))
+		return 0;
+	if(e->kind == JitBranch){
+		pc = (uintptr)m->prog[index].d.ins;
+		base = (uintptr)m->prog;
+		off = pc-base;
+		if(pc < base || off % sizeof(Inst) ||
+		   off / sizeof(Inst) >= (uintptr)m->nprog)
+			return 0;
+	}
+	return e->n;
+}
+
 /*
  * Compile maximal short runs of direct, nontrapping scalar instructions.
  * Generate an entry for every Dis PC in a run: a jump into the middle of a
@@ -98,7 +119,8 @@ arm64jitfree(Module *m)
 int
 arm64jitcompile(Module *m)
 {
-	int i, k, first, n, slots, slot;
+	int i, k, first, n, slots, slot, kind, features;
+	Inst *target;
 	uint fp, mp, *buf;
 	usize words, pos, size;
 	JitEmit e;
@@ -114,7 +136,7 @@ arm64jitcompile(Module *m)
 	/* Upper bound: each emitted instruction has an entry and a return. */
 	words = 0;
 	for(i = 0; i < m->nprog; i++)
-		if(jitemit(&m->prog[i], &e))
+		if(jitencode(m, i, &e))
 			words += e.n+2;
 	if(words == 0)
 		return 1;      /* nothing safe to compile */
@@ -131,16 +153,29 @@ arm64jitcompile(Module *m)
 	for(i = 0; i < m->nprog; ){
 		first = i;
 		n = 0;
-		while(i < m->nprog && n < JitBlockMax && jitemit(&m->prog[i], &e)){
+		kind = JitLinear;
+		target = nil;
+		while(i < m->nprog && n < JitBlockMax && jitencode(m, i, &e)){
+			/* Guarded and FP instructions have their own entry so that
+			 * fallback/fault cannot replay prior side effects. */
+			if(n && (e.kind == JitGuard || e.kind == JitSingle ||
+			   (e.features & JitReals)))
+				break;
 			b = &j->entry[i];
 			b->off = pos*sizeof(uint);
 			b->fp = e.fp;
 			b->mp = e.mp;
+			b->features = e.features;
 			buf[pos++] = JitBti; /* valid indirect call landing pad; NOP on older cores */
 			memmove(buf+pos, e.w, e.n*sizeof(uint));
 			pos += e.n;
 			n++;
+			kind = e.kind;
+			if(kind == JitBranch)
+				target = m->prog[i].d.ins;
 			i++;
+			if(kind != JitLinear)
+				break;
 		}
 		if(n == 0){
 			i++;
@@ -148,6 +183,7 @@ arm64jitcompile(Module *m)
 		}
 		buf[pos++] = JitRet;
 		fp = mp = 0;
+		features = 0;
 		for(k = i-1; k >= first; k--){
 			b = &j->entry[k];
 			if(fp < b->fp)
@@ -157,6 +193,10 @@ arm64jitcompile(Module *m)
 			b->fp = fp;
 			b->mp = mp;
 			b->n = i-k;
+			b->kind = kind;
+			b->target = target;
+			features |= b->features;
+			b->features = features;
 		}
 	}
 	size = pos*sizeof(uint);
@@ -184,16 +224,18 @@ arm64jitcompile(Module *m)
 }
 
 int
-arm64jitrun(Module *m, int index, int budget)
+arm64jitrun(Module *m, int index, int budget, Inst **nextpc)
 {
 	JitModule *j;
 	JitEntry *b;
 	Frame *f;
 	Type *t;
-	void (*fn)(uchar*, uchar*);
+	uintptr (*fn)(uchar*, uchar*);
+	uintptr result;
+	int features;
 
 	j = m->jit;
-	if(j == nil)
+	if(j == nil || index < 0 || index >= m->nprog)
 		return 0;
 	b = &j->entry[index];
 	if(b->n == 0 || b->n > budget)
@@ -215,12 +257,32 @@ arm64jitrun(Module *m, int index, int budget)
 		if(t == nil || t->size < b->mp)
 			return 0;
 	}
-	fn = (void(*)(uchar*, uchar*))(arena+j->slot*JitSlot+b->off);
-	/* New interpreter threads start RX; every publisher restores RX too. */
-	fn(R.FP, R.MP);
+	fn = (uintptr(*)(uchar*, uchar*))(arena+j->slot*JitSlot+b->off);
+	/* New interpreter threads start RX; every publisher restores RX too.
+	 * FP operations are standalone, with the same exception PC as Dis. */
+	if(b->features & JitReals)
+		R.PC = m->prog+index+1;
+	result = fn(R.FP, R.MP);
+	if(b->features & JitReals)
+		R.PC = m->prog+index;
+	if(b->kind == JitGuard && result == 0)
+		return 0;  /* retry the untouched instruction in Dis */
+	*nextpc = b->kind == JitBranch && result ? b->target : m->prog+index+b->n;
 	if(cflag > 1 && !j->reported){
 		j->reported = 1;
 		print("ARM64 JIT: %s native block executed\n", m->name);
+	}
+	if(cflag > 1){
+		features = b->features & ~j->features;
+		j->features |= features;
+		if(features & JitBranches)
+			print("ARM64 JIT: %s native branch executed\n", m->name);
+		if(features & JitShifts)
+			print("ARM64 JIT: %s native shift executed\n", m->name);
+		if(features & JitDivides)
+			print("ARM64 JIT: %s native division executed\n", m->name);
+		if(features & JitReals)
+			print("ARM64 JIT: %s native real executed\n", m->name);
 	}
 	return b->n;
 }

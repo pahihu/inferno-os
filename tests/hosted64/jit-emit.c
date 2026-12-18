@@ -62,8 +62,44 @@ main(void)
 		e.w[0] == 0xd2800022U && e.w[1] == 0x39400c23U &&
 		e.w[2] == encoding[0] && e.w[3] == 0x39000c22U,
 		"byte truncation and two-operand module access");
-	i.op = IDIVW;
-	check(!jitemit(&i, &e), "trapping division stays interpreted");
+	i.op = IDIVB;
+	check(jitemit(&i, &e) && e.kind == JitGuard,
+		"division uses standalone guard");
+	check(e.w[2] == 0xb5000062U && e.w[3] == 0xd2800000U &&
+		e.w[4] == 0xd65f03c0U, "zero divisor returns to Dis");
+	i.op = ISHLB;
+	check(jitemit(&i, &e) && e.kind == JitGuard &&
+		e.w[1] == 0x39400c23U && e.w[2] == 0xf100805fU,
+		"byte shift count is a word, not a byte");
+	i.op = IBEQW;
+	i.add = SRC(AMP)|DST(AIMM)|AXINF;
+	i.s.ind = 16;
+	i.reg = 72;
+	check(jitemit(&i, &e) == 4 && e.kind == JitBranch &&
+		e.w[2] == 0xeb03005fU && e.w[3] == 0x9a9f17e0U,
+		"branch returns comparison outcome");
+	i.op = IBLEF;
+	check(jitemit(&i, &e) == 6 && e.kind == JitBranch &&
+		e.w[4] == 0x1e612000U && e.w[5] == 0x9a9f87e0U,
+		"real less-or-equal is false for unordered operands");
+	i.op = IJMP;
+	i.add = SRC(AXXX)|DST(AIMM);
+	check(jitemit(&i, &e) == 1 && e.kind == JitBranch &&
+		e.w[0] == 0xd2800020U, "unconditional immediate jump");
+	i.op = IADDF;
+	i.add = SRC(AMP)|DST(AFP)|AXINF;
+	i.d.ind = 64;
+	check(jitemit(&i, &e) == 7 && e.kind == JitSingle &&
+		e.w[4] == 0x1e602820U, "direct double addition");
+	i.op = ICVTRF;
+	check(jitemit(&i, &e) == 5 && e.kind == JitSingle &&
+		e.w[0] == 0xb9401022U && e.w[2] == 0x1e22c000U,
+		"single to double conversion");
+	i.op = ICVTFR;
+	check(jitemit(&i, &e) == 5 && e.kind == JitSingle &&
+		e.w[2] == 0x1e624000U && e.w[4] == 0xb9004002U,
+		"double to single conversion");
+
 	i.op = IMOVP;
 	check(!jitemit(&i, &e), "pointer ownership stays interpreted");
 	i.op = IADDW;

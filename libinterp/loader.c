@@ -433,12 +433,17 @@ Loader_compile(void *a)
 		return;
 	}
 #ifdef MACOSX_ARM64
+	/* The hybrid compiler preserves Dis text and all existing Modlinks.
+	 * An explicit request overrides the automatic compilation hint. */
 	if(cflag || f->flag){
-		/* Keep Loader's native-PC/compiled contract; leaf JIT is transparent. */
-		kwerrstr("full native compiler unavailable");
-		return;
+		if(!arm64jitcompile(m) || m->jit == nil){
+			kwerrstr("native JIT unavailable for module");
+			return;
+		}
 	}
-#endif
+	*f->ret = 0;
+	return;
+#else
 	*f->ret = 0;
 	m->origmp = f->mp->MP;
 	if(cflag || f->flag)
@@ -448,4 +453,5 @@ Loader_compile(void *a)
 	} else
 		*f->ret = -1;
 	m->origmp = H;
+#endif
 }

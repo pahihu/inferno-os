@@ -1773,6 +1773,7 @@ xec(Prog *p)
 	Inst *prevpc = nil, *prevbase = nil;
 #ifdef MACOSX_ARM64
 	int native;
+	Inst *nextpc;
 #endif
 
 	R = p->R;
@@ -1805,12 +1806,12 @@ xec(Prog *p)
 		}
 #ifdef MACOSX_ARM64
 		/* Preserve scheduler quanta and Dis exception/debugger PCs. */
-		if(cflag && R.M->m->jit != nil &&
-		   (native = arm64jitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC)) > 0){
+		if(R.M->m->jit != nil &&
+		   (native = arm64jitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nextpc)) > 0){
 			prevpc = R.PC+native-1;
 			prevbase = R.M->prog;
 			prevop = prevpc->op;
-			R.PC += native;
+			R.PC = nextpc;
 			R.IC -= native-1;
 			continue;
 		}

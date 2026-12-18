@@ -414,7 +414,7 @@ extern	int		compile(Module*, int, Modlink*);
 #ifdef MACOSX_ARM64
 extern int arm64jitinit(void);
 extern int arm64jitcompile(Module*);
-extern int arm64jitrun(Module*, int, int);
+extern int arm64jitrun(Module*, int, int, Inst**);
 extern void arm64jitfree(Module*);
 #endif
 extern	void		cqadd(Progq**, Prog*);
