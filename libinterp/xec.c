@@ -1768,7 +1768,9 @@ showprog(Prog *p)
 void
 xec(Prog *p)
 {
-	int op;
+	int op, prevop = -1;
+	uintptr pc, base, offset;
+	Inst *prevpc = nil, *prevbase = nil;
 
 	R = p->R;
 	R.MP = R.M->MP;
@@ -1786,11 +1788,35 @@ xec(Prog *p)
 	if(R.M->compiled)
 		comvec();
 	else do {
+		/* Do not decode operands at an invalid or misaligned Dis PC. */
+		pc = (uintptr)R.PC;
+		base = (uintptr)R.M->prog;
+		offset = pc - base;
+		if(pc < base || offset % sizeof(Inst) != 0 ||
+		   offset / sizeof(Inst) >= (uintptr)R.M->m->nprog) {
+			print("Dis fault: %s (%s): PC %p outside text %p (%d instructions)\n",
+				R.M->m->name, R.M->m->path, R.PC, R.M->prog, R.M->m->nprog);
+			if(prevpc != nil)
+				print("Previous Dis instruction: PC %p text %p opcode %d\n", prevpc, prevbase, prevop);
+			error(exOp);
+		}
+		op = R.PC->op;
+		if(op == INOP || op >= MAXDIS) {
+			print("Dis fault: %s (%s): instruction %d opcode %d address mode %.2ux\n",
+				R.M->m->name, R.M->m->path, (int)(offset / sizeof(Inst)),
+				op, R.PC->add);
+			if(prevpc != nil)
+				print("Previous Dis instruction: PC %p text %p opcode %d\n", prevpc, prevbase, prevop);
+			R.PC++;
+			error(exOp);
+		}
 		DBG("step: %p: %s pid %d state %d %4zd %D:\tR.PC->op=0x%x R.PC->add=0x%x\n",
 			p, R.M->m->name, p->pid, p->state, R.PC-R.M->prog, R.PC, R.PC->op,
 			R.PC->add);
+		prevpc = R.PC;
+		prevbase = R.M->prog;
+		prevop = op;
 		dec[R.PC->add]();
-		op = R.PC->op;
 		R.PC++;
 		optab[op]();
 /*		DBG(" end: %p: ", p);
