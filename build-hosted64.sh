@@ -45,6 +45,7 @@ do
     echo "Building $d"
     (cd "$d"; mk install)
 done
+tests/hosted64/x11-mkflags.sh
 mk mkdirs
 if [ "$mode" = console ]; then
     (cd "emu/$host"; mk CONF=emu-headless X11LIBS= install)
@@ -52,7 +53,8 @@ if [ "$mode" = console ]; then
 else
     if [ "$host" = MacOSX ]; then
         x11=${X11_PREFIX:-/opt/X11}
-        (cd "emu/$host"; mk CONF=emu-x11 "X11LIBS=-L$x11/lib -lX11 -lXext" "EMUOPTIONS=-I$x11/include" install)
+        case "$x11" in *[[:space:]]*) echo 'X11_PREFIX must contain no whitespace' >&2; exit 1;; esac
+        (cd "emu/$host"; mk CONF=emu-x11 "X11_PREFIX=$x11" install)
         cp "$bin/emu-x11" "$bin/emu"
     else
         (cd "emu/$host"; mk CONF=emu install)

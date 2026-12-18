@@ -8,7 +8,11 @@ SYSTARG=MacOSX
 
 INSTALLDIR=$ROOT/$SYSTARG/$OBJTYPE/bin	#path of directory where kernel is installed
 
-X11LIBS=	# can remove or override using env section in config files
+# Only the emu-x11 configuration supplies X11 flags. Keep the installation
+# prefix a single word: recursive mk recipes expand MKFLAGS as a word list.
+X11_PREFIX=/opt/X11
+X11LIBS=
+X11INCLUDES=
 
 <$ROOT/mkfiles/mkfile-$SYSTARG-$OBJTYPE	#set vars based on target system
 
@@ -31,7 +35,7 @@ LIBNAMES=${LIBS:%=lib%.a}
 
 HFILES=\
 
-CFLAGS='-DROOT="'$ROOT'"' -DEMU -I. -I../port -I$ROOT/$SYSTARG/$OBJTYPE/include -I$ROOT/include -I$ROOT/libinterp $CTHREADFLAGS $CFLAGS $EMUOPTIONS
+CFLAGS='-DROOT="'$ROOT'"' -DEMU -I. -I../port -I$ROOT/$SYSTARG/$OBJTYPE/include -I$ROOT/include -I$ROOT/libinterp $CTHREADFLAGS $CFLAGS $EMUOPTIONS $X11INCLUDES
 SYSLIBS= $X11LIBS -lm -lpthread
 KERNDATE=`{$NDATE}
 #WRAP='-Wl,--wrap=malloc' '-Wl,--wrap=mallocz' '-Wl,--wrap=free' '-Wl,--wrap=realloc' '-Wl,--wrap=calloc'
