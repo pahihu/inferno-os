@@ -44,18 +44,41 @@ Initial Linux AMD64 container comparison (AMD EPYC 9V74, five-run medians):
 | Real arithmetic | 139 | 49 | 2.84x |
 | Mixed array/scalar | 234 | 9 | 26.00x |
 
-These timings are **not Apple Silicon measurements**. Each native archive
-includes its own BENCHMARK.txt. The ARM64 hybrid JIT uses different
-lowering and dispatch from the full AMD64 JIT; its speedups may differ
-substantially or be negative. No Mac performance result is assumed.
+### Apple Silicon benchmark (physical Mac Mini)
+
+Native release script run on Apple M2 Pro (Mac14,12), macOS 26.7.3
+(25G342), at revision `f810aa77471b95a21e0b6dbe644edecab7f25d67`:
+
+| Workload | Dis (ms) | ARM64 hybrid JIT (ms) | Speedup |
+| --- | ---: | ---: | ---: |
+| Scalar integer/branch | 124 | 41 | 3.02x |
+| Real arithmetic | 84 | 101 | 0.83x |
+| Mixed array/scalar | 134 | 107 | 1.25x |
+
+All independent checksums matched in both modes. Integer and mixed
+workloads benefited from JIT; the real workload took about 20.2% longer.
+The ARM64 hybrid JIT isolates floating-point instructions to preserve
+precise exception PCs, so per-block dispatch overhead is a plausible
+contributor. This is a performance limitation, not a correctness failure.
+Use `-c0` for workloads that run faster interpreted. No performance claim
+is made for other machines or applications. See the [native test record](tests/hosted64/results/macos-arm64-m2-pro-rc1.txt)
+for raw samples and provenance.
 
 ## Qualification
 
-The previous revision was confirmed working on physical Apple Silicon.
-The new default-mode behavior and packaged distribution are release
-candidate changes and must pass the native smoke suite on the actual
-release host. The X11 package additionally needs a manual Shell, Manual
-and Files check with XQuartz running. See SMOKE.txt for automatic results.
+The tester's native X11 release build passed on physical Apple Silicon.
+Default JIT selection, interpreter overrides, native encoder, native
+branch/shift/division/real operations, compilation hints, Loader.compile,
+exception handling, windowed shell transport, headless Tk regressions,
+relocated startup, and all benchmark checksums were verified. The release
+script completed and produced the versioned macOS ARM64 X11 archive.
+The console executable links only libSystem, while the X11 executable
+requires external XQuartz libraries. The test record describes the
+exact tested revision; the local Mac archive and checksum have not been
+independently inspected by the repository maintainer's automation.
+Shell, Manual and Files were confirmed on the previous native GUI
+revision; a manual check of those applications in the extracted X11
+release archive is still recommended. See SMOKE.txt for automatic results.
 
 This hosted release does not qualify legacy 32-bit or native kernels,
 Linux ARM64 JIT, all optional applications or networking and crypto paths.

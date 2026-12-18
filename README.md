@@ -158,8 +158,8 @@ selection warns and falls back to the interpreter. Explicit `-c1` fails
 with a diagnostic in that case; use `-c0` with modules that do not explicitly
 require compilation. The standard command-line build does not enable
 hardened runtime or additional signing entitlements. The expanded hybrid
-JIT was confirmed working by the physical Apple Silicon tester; new
-default selection and release packaging are checked by the release suite.
+JIT, default selection and relocated release packaging passed the native
+release suite on a physical Apple M2 Pro.
 
 ### Build and package a release candidate
 
@@ -192,9 +192,20 @@ tests/hosted64/benchmark.sh 5
 Three deterministic workloads (scalar, real, array/scalar) run two
 million iterations each in both modes. Raw samples, checksums, medians
 and speedups are emitted. See [RELEASE-NOTES.md](RELEASE-NOTES.md)
-for release details and the initial Linux AMD64 comparison. Apple
-Silicon measurements must be collected on the native host; the
-AMD64 figures do not represent the Apple hybrid JIT.
+for release details and both platform comparisons. On Apple M2 Pro
+(macOS 26.7.3), the native 0.1.0-rc1 archive measured the following
+five-run medians:
+
+| Workload | Interpreter | ARM64 JIT | Speedup |
+| --- | ---: | ---: | ---: |
+| Scalar integer/branch | 124 ms | 41 ms | 3.02x |
+| Real arithmetic | 84 ms | 101 ms | 0.83x |
+| Mixed array/scalar | 134 ms | 107 ms | 1.25x |
+
+Checksums matched for every run. Real arithmetic is slower with the
+current hybrid JIT; use `-c0` if appropriate. See the
+[native qualification log](tests/hosted64/results/macos-arm64-m2-pro-rc1.txt)
+for the raw measurements and tested revision.
 
 ### Status and boundaries
 
@@ -209,9 +220,9 @@ AMD64 figures do not represent the Apple hybrid JIT.
   cache synchronisation, and POSIX console host are implemented. The native
   console build and execution have been confirmed by the Apple Silicon tester;
   Shell, Manual and Files have been verified with XQuartz.
-* Darwin ARM64: native hybrid JIT validated by the Apple Silicon tester;
-  automatic JIT selection is enabled in the 0.1.0-rc1 candidate. The
-  native release smoke suite checks selection and override behavior.
+* Darwin ARM64: native hybrid JIT enabled by default. The native
+  0.1.0-rc1 release build passed the smoke suite, selection and
+  override checks, relocation, and benchmark on physical Apple M2 Pro.
 * Linux ARM64 uses the inferno64 ARM64 JIT sources but is not yet verified.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto
