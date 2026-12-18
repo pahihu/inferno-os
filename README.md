@@ -92,6 +92,19 @@ interpreter instruction now prints its module path and instruction number
 (or a PC outside the module text) before reporting the normal Dis exception.
 Include that diagnostic and the smoke-test output when reporting a failure.
 
+The Files application (wm/ftree) exposed a shared Tk canvas use-after-free
+when removing a tag from its own items. The console smoke suite now tests
+the failing command and related canvas tag operations using an opt-in
+memory-backed display (no X server required). To run the same regression
+against the X11 emulator, with XQuartz/X11 running:
+
+```sh
+INFERNO_TEST_TK=1 tests/hosted64/smoke.sh
+```
+
+Look for `HOSTED64-TK-CANVAS PASS` and, on JIT-enabled hosted targets,
+`HOSTED64-TK-CANVAS-JIT PASS`. Native macOS Files verification is pending.
+
 ### Experimental Apple Silicon JIT
 
 On a fresh native Apple Silicon build, enable native scalar blocks with

@@ -56,3 +56,17 @@ if [ "$platform" = Linux/amd64 ]; then
     test "$out" = "HOSTED64-EXCEPTION PASS"
     printf '%s\n' "HOSTED64-JIT-EXCEPTION PASS"
 fi
+# The console emulator can provide a private memory display for Tk tests.
+# For an X11 build, opt in with INFERNO_TEST_TK=1 and a working DISPLAY.
+if { [ -x "$bin/emu-headless" ] && cmp -s "$bin/emu" "$bin/emu-headless"; } ||
+   [ "${INFERNO_TEST_TK:-0}" = 1 ]; then
+    "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-tk-canvas-probe.dis" tests/hosted64/tk-canvas-probe.b
+    out=$(INFERNO_HEADLESS_DRAW=1 "$bin/emu" -r "$ROOT" -c0 -d /tmp/hosted64-tk-canvas-probe.dis </dev/null)
+    printf '%s\n' "$out"
+    test "$out" = "HOSTED64-TK-CANVAS PASS"
+    if [ "$platform" = MacOSX/arm64 ] || [ "$platform" = Linux/amd64 ]; then
+        out=$(INFERNO_HEADLESS_DRAW=1 "$bin/emu" -r "$ROOT" -c1 -d /tmp/hosted64-tk-canvas-probe.dis </dev/null)
+        test "$out" = "HOSTED64-TK-CANVAS PASS"
+        printf '%s\n' "HOSTED64-TK-CANVAS-JIT PASS"
+    fi
+fi
