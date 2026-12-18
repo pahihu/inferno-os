@@ -4,9 +4,10 @@
 #include "raise.h"
 #include "pool.h"
 
+#define DP if(1){}else print
 #define OP(fn)	void fn(void)
 #define B(r)	*((BYTE*)(R.r))
-#define W(r)	*((WORD*)(R.r))
+#define W(r)	*((long*)(R.r))
 #define F(r)	*((REAL*)(R.r))
 #define V(r)	*((LONG*)(R.r))
 #define	S(r)	*((String**)(R.r))
@@ -18,8 +19,8 @@
 
 OP(indc)
 {
-	int l;
-	ulong v;
+	long l;
+	WORD v;
 	String *ss;
 
 	v = W(m);
@@ -29,9 +30,12 @@ OP(indc)
 		error(exNilref);
 
 	l = ss->len;
+	DP("indc string %s len %d v %zd\n", string2c(ss), l, v);
 	if(l < 0) {
-		if(v >= -l)
+		if(v >= -l){
+	print("indc string %s len %d v %zd\n", string2c(ss), l, v);
 e:			error(exBounds);
+		}
 		l = ss->Srune[v];			
 	}
 	else {
@@ -44,8 +48,8 @@ e:			error(exBounds);
 
 OP(insc)
 {
-	ulong v;
-	int l, r, expand;
+	u32 v;
+	long l, r, expand;
 	String *ss, *ns, **sp;
 
 	r = W(s);
@@ -54,6 +58,7 @@ OP(insc)
 
 	expand = r >= Runeself;
 
+	//DP("insc string %s len %d v %zd\n", string2c(ss), ss->len, v);
 	if(ss == H) {
 		ss = newstring(0);
 		if(expand) {
@@ -74,16 +79,18 @@ r:
 			ss->Srune[v] = r;
 		else
 		if(v == l && v < ss->max) {
-			ss->len = -(v+1);
+			ss->len = -((long)v+1);
 			ss->Srune[v] = r;
 		}
 		else {
-			if(v != l)
+			if(v != l){
+				print("insc\n");
 				error(exBounds);
+			}
 			ns = newstring((v + 1 + v/4)*sizeof(Rune));
-			memmove(ns->Srune, ss->Srune, -ss->len*sizeof(Rune));
+			memmove(ns->Srune, ss->Srune, l*sizeof(Rune));
 			ns->Srune[v] = r;
-			ns->len = -(v+1);
+			ns->len = -((long)v+1);
 			ns->max /= sizeof(Rune);
 			ss = ns;
 		}
@@ -114,10 +121,10 @@ r:
 }
 
 String*
-slicer(ulong start, ulong v, String *ds)
+slicer(u32 start, u32 v, String *ds)
 {
 	String *ns;
-	int l, nc;
+	long l, nc;
 
 	if(ds == H) {
 		if(start == 0 && v == 0)
@@ -175,7 +182,7 @@ addstring(String *s1, String *s2, int append)
 {
 	Rune *r;
 	String *ns;
-	int l, l1, l2;
+	long l, l1, l2;
 
 	if(s1 == H) {
 		if(s2 == H)
@@ -251,7 +258,7 @@ OP(addc)
 
 OP(cvtca)
 {
-	int l;
+	long l;
 	Rune *r;
 	char *p;
 	String *ss;
@@ -295,7 +302,7 @@ OP(cvtac)
 
 OP(lenc)
 {
-	int l;
+	long l;
 	String *ss;
 
 	l = 0;
@@ -345,7 +352,7 @@ OP(cvtwc)
 	String *ds, **dp;
 
 	ds = newstring(16);
-	ds->len = sprint(ds->Sascii, "%d", W(s));
+	ds->len = sprint(ds->Sascii, "%zd", W(s));
 
 	dp = R.d;
 	destroy(*dp);

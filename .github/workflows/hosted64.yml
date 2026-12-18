@@ -1,0 +1,21 @@
+name: Hosted 64-bit
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [hosted-64bit]
+permissions:
+  contents: read
+jobs:
+  console:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: uname -a
+      - name: Build and verify native tools, emulator and Dis
+        run: ./build-hosted64.sh "$RUNNER_TEMP/inferno64"

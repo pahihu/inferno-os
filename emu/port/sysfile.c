@@ -438,6 +438,7 @@ kbind(char *new, char *old, int flags)
 
 	c0.c = nil;
 	if(waserror()) {
+		print("kbind error new %s\n", new);
 		cclose(c0.c);
 		return -1;
 	}
@@ -607,11 +608,14 @@ rread(int fd, void *va, long n, vlong *offp)
 	volatile struct { Chan *c; } c;
 	vlong off;
 
-	if(waserror())
+	if(waserror()){
+		print("rread fd %d va 0x%p n %d offp %lld fdtochan failed: %r\n", fd, va, n, offp);
 		return -1;
+	}
 
 	c.c = fdtochan(up->env->fgrp, fd, OREAD, 1, 1);
 	if(waserror()){
+		print("rread fd %d va 0x%p n %d offp %lld fdtochan failed: %r\n", fd, va, n, offp);
 		cclose(c.c);
 		nexterror();
 	}
@@ -654,14 +658,14 @@ rread(int fd, void *va, long n, vlong *offp)
 	return n;
 }
 
-long
-kread(int fd, void *va, long n)
+s32
+kread(int fd, void *va, s32 n)
 {
 	return rread(fd, va, n, nil);
 }
 
-long
-kpread(int fd, void *va, long n, vlong off)
+s32
+kpread(int fd, void *va, s32 n, s64 off)
 {
 	return rread(fd, va, n, &off);
 }
@@ -815,8 +819,9 @@ rwrite(int fd, void *va, long n, vlong *offp)
 	vlong off;
 	long m;
 
-	if(waserror())
+	if(waserror()){
 		return -1;
+	}
 	c.c = fdtochan(up->env->fgrp, fd, OWRITE, 1, 1);
 	if(waserror()){
 		cclose(c.c);
@@ -863,14 +868,14 @@ rwrite(int fd, void *va, long n, vlong *offp)
 	return m;
 }
 
-long
-kwrite(int fd, void *va, long n)
+s32
+kwrite(int fd, void *va, s32 n)
 {
 	return rwrite(fd, va, n, nil);
 }
 
-long
-kpwrite(int fd, void *va, long n, vlong off)
+s32
+kpwrite(int fd, void *va, s32 n, s64 off)
 {
 	return rwrite(fd, va, n, &off);
 }

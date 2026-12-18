@@ -8,9 +8,9 @@
 
 # change these defines as appropriate here or in mkconfig
 # ROOT should be the root of the Inferno tree
-ROOT=/usr/inferno
-SYSTARG=FreeBSD
-OBJTYPE=386
+ROOT=${ROOT:-/usr/inferno}
+SYSTARG=Linux
+OBJTYPE=${objtype:-386}
 SYSTYPE=posix
 
 # if you have already changed mkconfig from the distribution, we'll use the definitions from that
@@ -19,8 +19,13 @@ grep -s 'SYSTARG=Plan9' mkconfig || . ./mkconfig
 PLAT=$ROOT/$SYSTARG/$OBJTYPE
 
 # you might need to adjust the CC, LD, AR, and RANLIB definitions after this point
-CC="p gcc -m32 -c -I$PLAT/include -I$ROOT/include -I$ROOT/utils/include"
-LD="p gcc -m32"
+case "$SYSTARG/$OBJTYPE" in
+Linux/amd64|Linux/arm64) ARCHFLAGS=;;
+MacOSX/arm64) ARCHFLAGS="-arch arm64";;
+*) ARCHFLAGS=-m32;;
+esac
+CC="p cc -std=gnu11 $ARCHFLAGS -c -I$PLAT/include -I$ROOT/include -I$ROOT/utils/include"
+LD="p cc $ARCHFLAGS"
 AR="p ar crvs"
 RANLIB=":"	# some systems still require `ranlib'
 
@@ -67,12 +72,19 @@ $CC $CFILES || error lib9 compilation failed
 $AR $PLAT/lib/lib9.a `ofiles $CFILES` || error lib9 ar failed
 $RANLIB $PLAT/lib/lib9.a || error lib9 ranlib failed
 
+# liballoc
+cd $ROOT/utils/liballoc || error cannot find liballoc directory
+CFILES="alloc.c"
+$CC $CFILES || error liballoc compilation failed
+$AR $PLAT/lib/liballoc.a `ofiles $CFILES` || error liballoc ar failed
+$RANLIB $PLAT/lib/liballoc.a || error liballoc randlib failed
+
 # mk itself
 cd $ROOT/utils/mk
 CFILES="Posix.c sh.c"	# system specific
 CFILES="$CFILES arc.c archive.c bufblock.c env.c file.c graph.c job.c lex.c main.c match.c mk.c parse.c recipe.c rule.c run.c shprint.c symtab.c var.c varsub.c word.c"
 $CC $CFILES || error mk compilation failed
-$LD -o mk `ofiles $CFILES` $PLAT/lib/libregexp.a $PLAT/lib/libbio.a $PLAT/lib/lib9.a || error mk link failed
+$LD -o mk `ofiles $CFILES` $PLAT/lib/libregexp.a $PLAT/lib/libbio.a $PLAT/lib/lib9.a $PLAT/lib/liballoc.a || error mk link failed
 cp mk $PLAT/bin || error mk binary install failed
 
 echo mk binary built successfully!

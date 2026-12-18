@@ -1,10 +1,10 @@
 #include "lib9.h"
 #include "kernel.h"
-#include <isa.h>
+#include "isa.h"
 #include "interp.h"
 #include "runt.h"
-#include <mp.h>
-#include <libsec.h>
+#include "../include/mp.h"
+#include "libsec.h"
 #include "pool.h"
 #include "ipint.h"
 #include "raise.h"
@@ -88,7 +88,6 @@ IPint_iptob64z(void *fp)
 	uchar *p;
 	int n, o;
 	void *v;
-
 	f = fp;
 	v = *f->ret;
 	*f->ret = H;
@@ -177,6 +176,12 @@ IPint_iptostr(void *fp)
 
 	mptoa(MP(f->i), f->base, buf, sizeof(buf));
 	retstr(buf, f->ret);
+}
+
+void
+ipinttostr(void *ip, int base, char *buf, int buflen)
+{
+	mptoa(MP(ip), base, buf, buflen);
 }
 
 static IPints_IPint*
@@ -577,90 +582,6 @@ IPint_shr(void *fp)
 	*f->ret = newIPint(ret);
 }
 
-static void
-mpand(mpint *b, mpint *m, mpint *res)
-{
-	int i;
-
-	res->sign = b->sign;
-	if(b->top == 0 || m->top == 0){
-		res->top = 0;
-		return;
-	}
-	mpbits(res, b->top*Dbits);
-	res->top = b->top;
-	for(i = b->top; --i >= 0;){
-		if(i < m->top)
-			res->p[i] = b->p[i] & m->p[i];
-		else
-			res->p[i] = 0;
-	}
-	mpnorm(res);
-}
-
-static void
-mpor(mpint *b1, mpint *b2, mpint *res)
-{
-	mpint *t;
-	int i;
-
-	if(b2->top > b1->top){
-		t = b1;
-		b1 = b2;
-		b2 = t;
-	}
-	if(b1->top == 0){
-		mpassign(b2, res);
-		return;
-	}
-	if(b2->top == 0){
-		mpassign(b1, res);
-		return;
-	}
-	mpassign(b1, res);
-	for(i = b2->top; --i >= 0;)
-		res->p[i] |= b2->p[i];
-	mpnorm(res);
-}
-
-static void
-mpxor(mpint *b1, mpint *b2, mpint *res)
-{
-	mpint *t;
-	int i;
-
-	if(b2->top > b1->top){
-		t = b1;
-		b1 = b2;
-		b2 = t;
-	}
-	if(b1->top == 0){
-		mpassign(b2, res);
-		return;
-	}
-	if(b2->top == 0){
-		mpassign(b1, res);
-		return;
-	}
-	mpassign(b1, res);
-	for(i = b2->top; --i >= 0;)
-		res->p[i] ^= b2->p[i];
-	mpnorm(res);
-}
-
-static void
-mpnot(mpint *b1, mpint *res)
-{
-	int i;
-
-	mpbits(res, Dbits*b1->top);
-	res->sign = 1;
-	res->top = b1->top;
-	for(i = res->top; --i >= 0;)
-		res->p[i] = ~b1->p[i];
-	mpnorm(res);
-}
-
 /* bits */
 void
 IPint_and(void *fp)
@@ -668,6 +589,7 @@ IPint_and(void *fp)
 	F_IPint_and *f;
 	mpint *ret, *i1, *i2;
 	void *v;
+print("IPint_and fp 0x%p\n", fp);
 
 	f = fp;
 	v = *f->ret;

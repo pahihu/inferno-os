@@ -6,7 +6,7 @@
  * performance penalty (although it tries to use the X11 shared memory extension
  * to copy the result to the screen, which might reduce the latter).
  *
- *       CraigN 
+ *       CraigN
  */
 
 #define _GNU_SOURCE 1
@@ -20,6 +20,11 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+
+#undef malloc
+#undef free
+#undef calloc
+#undef realloc
 
 #define Colormap	XColormap
 #define Cursor		XCursor
@@ -56,8 +61,9 @@
 #include <sys/ipc.h>
 #include <sys/shm.h>
 
-static int displaydepth;
-extern ulong displaychan;
+extern void	(*coherence)(void);
+static int	displaydepth;
+extern ulong	displaychan;
 
 enum
 {
@@ -76,8 +82,9 @@ XColor	map7[128];	/* Inferno colormap array */
 uchar	map7to8[128][2];
 
 /* for copy/paste, lifted from plan9ports via drawterm */
-static Atom clipboard; 
+static Atom clipboard;
 static Atom utf8string;
+static Atom textplainutf8;
 static Atom targets;
 static Atom text;
 static Atom compoundtext;
@@ -117,7 +124,7 @@ static XImage 		*img;
 static int              is_shm;
 
 static int putsnarf, assertsnarf;
-char *gkscanid = "emu_x11";
+extern char gkscanid[];
 
 /*
  * The documentation for the XSHM extension implies that if the server
@@ -142,10 +149,10 @@ clean_errhandlers(void)
 {
 	/* remove X11 error handler(s) */
 	if(old_handler)
-		XSetErrorHandler(old_handler); 
+		XSetErrorHandler(old_handler);
 	old_handler = 0;
 	if(old_io_handler)
-		XSetErrorHandler(old_io_handler); 
+		XSetErrorHandler(old_io_handler);
 	old_io_handler = 0;
 }
 
@@ -161,14 +168,14 @@ makesharedfb(void)
 	}
 
 	/* setup to catch X11 error(s) */
-	XSync(xdisplay, 0); 
-	shm_got_x_error = 0; 
+	XSync(xdisplay, 0);
+	shm_got_x_error = 0;
 	if(old_handler != shm_ehandler)
 		old_handler = XSetErrorHandler(shm_ehandler);
 	if(old_io_handler != shm_ehandler)
 		old_io_handler = XSetErrorHandler(shm_ehandler);
 
-	img = XShmCreateImage(xdisplay, xvis, xscreendepth, ZPixmap, 
+	img = XShmCreateImage(xdisplay, xvis, xscreendepth, ZPixmap,
 			      NULL, shminfo, Xsize, Ysize);
 	XSync(xdisplay, 0);
 
@@ -179,12 +186,12 @@ makesharedfb(void)
 		clean_errhandlers();
 		return 0;
 	}
-	
+
 	if(img == nil) {
 		fprint(2, "emu: cannot allocate virtual screen buffer\n");
 		cleanexit(0);
 	}
-	
+
 	shminfo->shmid = shmget(IPC_PRIVATE, img->bytes_per_line * img->height, IPC_CREAT|0777);
 	shminfo->shmaddr = img->data = shmat(shminfo->shmid, 0, 0);
 	shminfo->readOnly = True;
@@ -220,7 +227,7 @@ makesharedfb(void)
 		cleanexit(0);
 	}
 	xscreendata = (uchar*)img->data;
-	
+
 	clean_errhandlers();
 	return 1;
 }
@@ -256,27 +263,27 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 
 	/* check for X Shared Memory Extension */
 	is_shm = XShmQueryExtension(xdisplay);
-	
+
 	if(!is_shm || !makesharedfb()){
 		is_shm = 0;
 		depth = xscreendepth;
 		if(depth == 24)
 			depth = 32;
 
-		/* allocate virtual screen */	
+		/* allocate virtual screen */
 		gscreendata = malloc(Xsize * Ysize * (displaydepth >> 3));
 		xscreendata = malloc(Xsize * Ysize * (depth >> 3));
 		if(gscreendata == nil || xscreendata == nil) {
 			fprint(2, "emu: can not allocate virtual screen buffer (%dx%dx%d[%d])\n", Xsize, Ysize, displaydepth, depth);
 			return 0;
 		}
-		img = XCreateImage(xdisplay, xvis, xscreendepth, ZPixmap, 0, 
+		img = XCreateImage(xdisplay, xvis, xscreendepth, ZPixmap, 0,
 				   (char*)xscreendata, Xsize, Ysize, 8, Xsize * (depth >> 3));
 		if(img == nil) {
 			fprint(2, "emu: can not allocate virtual screen buffer (%dx%dx%d)\n", Xsize, Ysize, depth);
 			return 0;
 		}
-		
+
 	}
 
 	if(!triedscreen){
@@ -293,13 +300,13 @@ copy32to32(Rectangle r)
 {
 	int dx, width;
 	uchar *p, *ep, *cp;
-	u32int v, w, *dp, *wp, *edp, *lp;
+	u32 v, w, *dp, *wp, *edp, *lp;
 
 	width = Dx(r);
 	dx = Xsize - width;
-	dp = (u32int*)(gscreendata + (r.min.y * Xsize + r.min.x) * 4);
-	wp = (u32int*)(xscreendata + (r.min.y * Xsize + r.min.x) * 4);
-	edp = (u32int*)(gscreendata + (r.max.y * Xsize + r.max.x) * 4);
+	dp = (u32*)(gscreendata + (r.min.y * Xsize + r.min.x) * 4);
+	wp = (u32*)(xscreendata + (r.min.y * Xsize + r.min.x) * 4);
+	edp = (u32*)(gscreendata + (r.max.y * Xsize + r.max.x) * 4);
 	while(dp < edp) {
 		lp = dp + width;
 		while(dp < lp){
@@ -344,16 +351,16 @@ copy8to32(Rectangle r)
 {
 	int dx, width;
 	uchar *p, *ep, *lp;
-	u32int *wp;
+	u32 *wp;
 
 	width = Dx(r);
 	dx = Xsize - width;
 	p = gscreendata + r.min.y * Xsize + r.min.x;
-	wp = (u32int *)(xscreendata + (r.min.y * Xsize + r.min.x) * 4);
+	wp = (u32 *)(xscreendata + (r.min.y * Xsize + r.min.x) * 4);
 	ep = gscreendata + r.max.y * Xsize + r.max.x;
 	while(p < ep) {
 		lp = p + width;
-		while(p < lp) 
+		while(p < lp)
 			*wp++ = infernotox11[*p++];
 		p += dx;
 		wp += dx;
@@ -399,7 +406,7 @@ copy8to16(Rectangle r)
 	ep = gscreendata + r.max.y * Xsize + r.max.x;
 	while(p < ep) {
 		lp = p + width;
-		while(p < lp) 
+		while(p < lp)
 			*sp++ = infernotox11[*p++];
 		p += dx;
 		sp += dx;
@@ -547,11 +554,11 @@ xkbdproc(void *arg)
 	/* BEWARE: the value of up is not defined for this proc on some systems */
 
 	XLockDisplay(xd);	/* should be ours alone */
-	XSelectInput(xd, xdrawable, KeyPressMask | KeyReleaseMask);		
+	XSelectInput(xd, xdrawable, KeyPressMask | KeyReleaseMask);
 	for(;;){
 		XNextEvent(xd, &event);
 		xkeyboard(&event);
-		xsetcursor(&event);
+		//xsetcursor(&event);
 	}
 }
 
@@ -580,7 +587,7 @@ xproc(void *arg)
 		StructureNotifyMask;
 
 	XLockDisplay(xd);	/* should be ours alone */
-	XSelectInput(xd, xdrawable, mask);		
+	XSelectInput(xd, xdrawable, mask);
 	for(;;){
 		XNextEvent(xd, &event);
 		xselect(&event, xd);
@@ -858,9 +865,10 @@ xinitscreen(int xsize, int ysize, ulong reqchan, ulong *chan, int *d)
 	XSetWindowAttributes attrs;
 	char buf[30];
 	int i;
- 
+
 	xdrawable = 0;
 
+	strncpy(gkscanid, "emu_x11", 32);
 	dispname = getenv("DISPLAY");
 	if(dispname == nil)
 		dispname = "not set";
@@ -921,7 +929,7 @@ xinitscreen(int xsize, int ysize, ulong reqchan, ulong *chan, int *d)
 	attrs.background_pixel = 0;
 	attrs.border_pixel = 0;
 	/* attrs.override_redirect = 1;*/ /* WM leave me alone! |CWOverrideRedirect */
-	xdrawable = XCreateWindow(xdisplay, rootwin, 0, 0, xsize, ysize, 0, xscreendepth, 
+	xdrawable = XCreateWindow(xdisplay, rootwin, 0, 0, xsize, ysize, 0, xscreendepth,
 				  InputOutput, xvis, CWBackPixel|CWBorderPixel|CWColormap, &attrs);
 
 	/*
@@ -969,7 +977,8 @@ xinitscreen(int xsize, int ysize, ulong reqchan, ulong *chan, int *d)
 	}
 
 	clipboard = XInternAtom(xmcon, "CLIPBOARD", False);
-	utf8string = XInternAtom(xmcon, "UTF8_STRING", True);
+	utf8string = XInternAtom(xmcon, "UTF8_STRING", False);
+	textplainutf8 = XInternAtom(xmcon, "text/plain;charset=utf-8", False); /* for GNOME, GTK */
 	targets = XInternAtom(xmcon, "TARGETS", False);
 	text = XInternAtom(xmcon, "TEXT", False);
 	compoundtext = XInternAtom(xmcon, "COMPOUND_TEXT", False);
@@ -1075,8 +1084,8 @@ graphicsrgbmap(XColor *mapr, XColor *mapg, XColor *mapb)
 /*
  * Initialize and install the Inferno colormap as a private colormap for this
  * application.  Inferno gets the best colors here when it has the cursor focus.
- */  
-static void 
+ */
+static void
 initxcmap(XWindow w)
 {
 	XColor c;
@@ -1114,7 +1123,7 @@ if(0){int i, j; for(i=0;i<256; i+=16){print("%3d", i); for(j=i; j<i+16; j++)prin
 
 	case PseudoColor:
 		if(xtblbit == 0){
-			xcmap = XCreateColormap(xdisplay, w, xvis, AllocAll); 
+			xcmap = XCreateColormap(xdisplay, w, xvis, AllocAll);
 			XStoreColors(xdisplay, xcmap, map, 256);
 			for(i = 0; i < 256; i++)
 				infernotox11[i] = i;
@@ -1207,7 +1216,7 @@ xkeyboard(XEvent *e)
 	ind = 0;
 	if(md & ShiftMask)
 		ind = 1;
-	if(0){
+	if(1){
 		k = XKeycodeToKeysym(e->xany.display, (KeyCode)e->xkey.keycode, ind);
 
 		/* May have to try unshifted version */
@@ -1275,7 +1284,7 @@ xkeyboard(XEvent *e)
 		case XK_KP_End:
 			k = End;
 			break;
-		case XK_Page_Up:	
+		case XK_Page_Up:
 		case XK_KP_Page_Up:
 			k = Pgup;
 			break;
@@ -1356,7 +1365,7 @@ xmouse(XEvent *e)
 	switch(e->type){
 	case ButtonPress:
 		be = (XButtonEvent *)e;
-		/* 
+		/*
 		 * Fake message, just sent to make us announce snarf.
 		 * Apparently state and button are 16 and 8 bits on
 		 * the wire, since they are truncated by the time they
@@ -1511,7 +1520,7 @@ _xgetsnarf(XDisplay *xd)
 		data = nil;
 		goto out;
 	}
-		
+
 	/*
 	 * We should be waiting for SelectionNotify here, but it might never
 	 * come, and we have no way to time out.  Instead, we will clear
@@ -1523,7 +1532,7 @@ _xgetsnarf(XDisplay *xd)
 	 */
 	prop = 1;
 	XChangeProperty(xd, xdrawable, prop, XA_STRING, 8, PropModeReplace, (uchar*)"", 0);
-	XConvertSelection(xd, clipboard, utf8string, prop, xdrawable, CurrentTime);
+	XConvertSelection(xd, clipboard, XA_STRING, prop, xdrawable, CurrentTime);
 	XFlush(xd);
 	lastlen = 0;
 	for(i=0; i<10 || (lastlen!=0 && i<30); i++){
@@ -1540,7 +1549,7 @@ _xgetsnarf(XDisplay *xd)
 	}
 	/* get the property */
 	data = nil;
-	XGetWindowProperty(xd, xdrawable, prop, 0, SnarfSize/sizeof(unsigned long), 0, 
+	XGetWindowProperty(xd, xdrawable, prop, 0, SnarfSize/sizeof(unsigned long), 0,
 		AnyPropertyType, &type, &fmt, &len, &dummy, &xdata);
 	if((type != XA_STRING && type != utf8string) || len == 0){
 		if(xdata)
@@ -1606,18 +1615,18 @@ if(0) iprint("xselect target=%d requestor=%d property=%d selection=%d\n",
 
 		XChangeProperty(xd, xe->requestor, xe->property, xe->target,
 			8, PropModeReplace, (uchar*)a, sizeof a);
-	}else if(xe->target == XA_STRING || xe->target == utf8string || xe->target == text || xe->target == compoundtext){
+	}else if(xe->target == XA_STRING || xe->target == utf8string || xe->target == textplainutf8 || xe->target == text || xe->target == compoundtext){
 		/* if the target is STRING we're supposed to reply with Latin1 XXX */
 		qlock(&clip.lk);
 		XChangeProperty(xd, xe->requestor, xe->property, xe->target,
 			8, PropModeReplace, (uchar*)clip.buf, strlen(clip.buf));
 		qunlock(&clip.lk);
 	}else{
+		iprint("get %d\n", xe->target);
 		name = XGetAtomName(xd, xe->target);
 		if(name == nil)
-			name = "<XGetAtomName failed>";
-		if(strcmp(name, "TIMESTAMP") != 0
-			&& strcmp(name, "x-special/gnome-copied-files") != 0)
+			iprint("XGetAtomName failed\n");
+		else if(strcmp(name, "TIMESTAMP") != 0)
 			iprint("%s: cannot handle selection request for '%s' (%d)\n", argv0, name, (int)xe->target);
 		r.xselection.property = None;
 	}

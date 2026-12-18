@@ -19,8 +19,10 @@
 #include	<raise.h>
 
 /* glibc 2.3.3-NTPL messes up getpid() by trying to cache the result, so we'll do it ourselves */
+#ifndef MACOSX_ARM64
 #include	<sys/syscall.h>
 #define	getpid()	syscall(SYS_getpid)
+#endif
 
 enum
 {
@@ -29,7 +31,11 @@ enum
 	NSTACKSPERALLOC = 16,
 	X11STACK=	256*1024
 };
+#ifdef MACOSX_ARM64
+char *hosttype = "MacOSX";
+#else
 char *hosttype = "Linux";
+#endif
 
 typedef sem_t	Sem;
 
@@ -44,7 +50,7 @@ sysfault(char *what, void *addr)
 {
 	char buf[64];
 
-	snprint(buf, sizeof(buf), "sys: %s%#p", what, addr);
+	snprint(buf, sizeof(buf), "sys: %s%#llux", what, addr);
 	disfault(nil, buf);
 }
 
@@ -141,7 +147,7 @@ cleanexit(int x)
 	if(dflag == 0)
 		termrestore();
 
-	kill(0, SIGKILL);
+	/*kill(0, SIGKILL);*/
 	exit(0);
 }
 

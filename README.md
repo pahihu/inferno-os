@@ -23,3 +23,72 @@ Inferno represents services and resources in a file-like name hierarchy.  Progra
 Inferno can run 'native' on various ARM, PowerPC, SPARC and x86 platforms but also 'hosted', under an existing operating system (including AIX, FreeBSD, IRIX, Linux, MacOS X, Plan 9, and Solaris), again on various processor types.
 
 This repository includes source code for the basic applications, Inferno itself (hosted and native), all supporting software, including the native compiler suite, essential executables and supporting files.
+
+## Hosted 64-bit port (development branch)
+
+The hosted LP64 runtime is integrated from [inferno64](https://github.com/caerwynj/inferno64)
+at `fa75e9c6` (plus the image-width fix `41d30413` and modern C compiler
+fixes), rather than merging its unrelated application and repository changes.
+The original native kernels, 32-bit binaries, resource tree and applications
+remain in the repository. This development branch changes shared runtime
+structures: **legacy 32-bit and native builds have not been qualified on it**.
+Use the original master branch for those builds.
+
+### Build a fresh console installation
+
+On Linux AMD64 or native Apple Silicon (Xcode command line tools required):
+
+```sh
+./build-hosted64.sh ../inferno-hosted64
+```
+
+The script exports the committed source revision to a **new** directory,
+bootstraps native mk, iyacc and Limbo, builds the hosted emulator, and rebuilds
+the standard command and library Dis modules. It does not modify the source
+checkout. It also executes tests/hosted64/smoke.sh. Run the exact executable
+printed by the script, or e.g. on Apple Silicon:
+
+```sh
+cd ../inferno-hosted64
+MacOSX/arm64/bin/emu -r "$PWD"
+```
+
+A separate runtime directory is **mandatory**: inferno64 uses eight-byte Dis
+words, register slots, and pointer maps. Its files reuse the traditional Dis
+magic number, so old 32-bit Dis modules cannot be detected reliably by
+the loader. Do not copy prebuilt Dis files from an old installation. The
+staged build removes old Dis modules before building the new ones.
+
+### Optional GUI
+
+On Linux, install the X11 and Xext development headers and libraries.
+On macOS, install XQuartz (headers and libraries under /opt/X11), and start it.
+Build a separate GUI candidate with:
+
+```sh
+./build-hosted64.sh --x11 ../inferno-hosted64-x11
+```
+
+The X11 configuration uses the existing portable Inferno drawing backend,
+not the obsolete Carbon/QuickTime implementation. GUI and XQuartz testing
+are still pending. The console build does not require either X11 or XQuartz.
+
+### Status and boundaries
+
+* Linux AMD64: native toolchain, emulator, freshly compiled Limbo command,
+  records, channels, arrays, 64-bit big arithmetic, host file I/O, shell
+  pipeline and a simple JIT command are covered by the smoke suite.
+* macOS ARM64: native Mach-O build configuration, Darwin thread waiting
+  (counted condition variable rather than unsupported unnamed POSIX
+  semaphores), acquire/release locking, floating-point environment and
+  cache synchronisation, and POSIX console host are implemented but require
+  native build and runtime verification.
+* The Darwin ARM64 build deliberately uses interpreted Dis only. It rejects
+  `-c1` etc. rather than allocating writable/executable memory. Porting the
+  ARM64 JIT to macOS requires dedicated MAP_JIT arenas, write-protection
+  transitions, instruction-cache handling and expanded JIT tests.
+* Linux ARM64 uses the inferno64 ARM64 JIT sources but is not yet verified.
+* The original FreeType builtin is not enabled by this hosted configuration;
+  native kernels, full graphics, optional applications, networking and crypto
+  need further regression coverage. This is a port candidate, not a production
+  release.

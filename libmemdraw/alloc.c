@@ -22,14 +22,14 @@ memimagemove(void *from, void *to)
 }
 
 Memimage*
-allocmemimaged(Rectangle r, ulong chan, Memdata *md)
+allocmemimaged(Rectangle r, u32 chan, Memdata *md)
 {
-	int d;
-	ulong l;
+	s32 d;
+	u32 l;
 	Memimage *i;
 
 	if((d = chantodepth(chan)) == 0) {
-		werrstr("bad channel descriptor %.8lux", chan);
+		werrstr("bad channel descriptor %.8ux", chan);
 		return nil;
 	}
 
@@ -40,7 +40,7 @@ allocmemimaged(Rectangle r, ulong chan, Memdata *md)
 		return nil;
 
 	i->data = md;
-	i->zero = sizeof(ulong)*l*r.min.y;
+	i->zero = sizeof(u32)*l*r.min.y;
 	
 	if(r.min.x >= 0)
 		i->zero += (r.min.x*d)/8;
@@ -61,15 +61,15 @@ allocmemimaged(Rectangle r, ulong chan, Memdata *md)
 }
 
 Memimage*
-allocmemimage(Rectangle r, ulong chan)
+allocmemimage(Rectangle r, u32 chan)
 {
-	int d;
-	ulong l, nw;
+	s32 d;
+	u32 l, nw;
 	Memdata *md;
 	Memimage *i;
 
 	if((d = chantodepth(chan)) == 0) {
-		werrstr("bad channel descriptor %.8lux", chan);
+		werrstr("bad channel descriptor %.8ux", chan);
 		return nil;
 	}
 
@@ -80,14 +80,14 @@ allocmemimage(Rectangle r, ulong chan)
 		return nil;
 
 	md->ref = 1;
-	md->base = poolalloc(imagmem, (2+nw)*sizeof(ulong));
+	md->base = poolalloc(imagmem, 2*sizeof(intptr)+nw*sizeof(u32));
 	if(md->base == nil){
 		free(md);
 		return nil;
 	}
 
-	md->base[0] = (ulong)md;
-	/* md->base[1] = getcallerpc(&r); */
+	md->base[0] = (uintptr)md;
+	md->base[1] = getcallerpc(&r);
 
 	/* if this changes, memimagemove must change too */
 	md->bdata = (uchar*)&md->base[2];
@@ -120,10 +120,10 @@ freememimage(Memimage *i)
 /*
  * Wordaddr is deprecated.
  */
-ulong*
-wordaddr(Memimage *i, Point p)
+u32*
+u32addr(Memimage *i, Point p)
 {
-	return (ulong*) ((ulong)byteaddr(i, p) & ~(sizeof(ulong)-1));
+	return (u32*) ((uintptr)byteaddr(i, p) & ~(sizeof(uintptr)-1));
 }
 
 uchar*
@@ -131,14 +131,14 @@ byteaddr(Memimage *i, Point p)
 {
 	uchar *a;
 
-	a = i->data->bdata+i->zero+sizeof(ulong)*p.y*i->width;
+	a = i->data->bdata+i->zero+(s32)(sizeof(u32)*p.y*i->width);
 
 	if(i->depth < 8){
 		/*
 		 * We need to always round down,
 		 * but C rounds toward zero.
 		 */
-		int np;
+		s32 np;
 		np = 8/i->depth;
 		if(p.x < 0)
 			return a+(p.x-np+1)/np;
@@ -150,12 +150,12 @@ byteaddr(Memimage *i, Point p)
 }
 
 int
-memsetchan(Memimage *i, ulong chan)
+memsetchan(Memimage *i, u32 chan)
 {
-	int d;
-	int t, j, k;
-	ulong cc;
-	int bytes;
+	s32 d;
+	s32 t, j, k;
+	u32 cc;
+	s32 bytes;
 
 	if((d = chantodepth(chan)) == 0) {
 		werrstr("bad channel descriptor");
