@@ -5,8 +5,9 @@ cd "$(dirname "$0")/../.."
 ROOT=$PWD
 case "$(uname -s)/$(uname -m)" in
 Linux/x86_64) platform=Linux/amd64;;
+Linux/aarch64) platform=Linux/arm64;;
 Darwin/arm64) platform=MacOSX/arm64;;
-*) echo "benchmark supports qualified hosted AMD64 and Apple Silicon only" >&2; exit 1;;
+*) echo "benchmark supports hosted Linux AMD64/ARM64 and Apple Silicon" >&2; exit 1;;
 esac
 reps=${1:-5}
 case "$reps" in 3|5|7|9) ;; *) echo "usage: $0 [3|5|7|9]" >&2; exit 1;; esac
@@ -24,7 +25,15 @@ if [ "$platform" = MacOSX/arm64 ]; then
     sw_vers
     sysctl -n hw.model machdep.cpu.brand_string
 else
-    grep -m1 'model name' /proc/cpuinfo || :
+    if [ "$platform" = Linux/arm64 ]; then
+        grep -m1 '^Model' /proc/cpuinfo || :
+        if [ -r /proc/device-tree/model ]; then
+            tr -d '\000' </proc/device-tree/model; printf '\n'
+        fi
+        printf 'Page size: '; getconf PAGESIZE
+    else
+        grep -m1 'model name' /proc/cpuinfo || :
+    fi
 fi
 printf '2,000,000 iterations per workload, %s runs/mode; warmup before timing.\n' "$reps"
 printf 'Elapsed in-Dis milliseconds (includes scheduler, excludes startup/compilation).\n'

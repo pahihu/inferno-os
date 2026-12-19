@@ -14,7 +14,8 @@ out=$(CDPATH= cd -- "$1" && pwd)
 case "$(uname -s)/$(uname -m)" in
 Darwin/arm64) platform=MacOSX/arm64; target=macos-arm64;;
 Linux/x86_64) platform=Linux/amd64; target=linux-amd64;;
-*) echo "release packaging requires qualified native Apple Silicon or Linux AMD64" >&2; exit 1;;
+Linux/aarch64) platform=Linux/arm64; target=linux-arm64;;
+*) echo "release packaging requires Linux AMD64/ARM64 or native Apple Silicon" >&2; exit 1;;
 esac
 version=$(git -C "$src" show HEAD:HOSTED64-VERSION)
 # Avoid AppleDouble sidecars in the portable tarball.

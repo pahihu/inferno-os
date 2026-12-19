@@ -61,7 +61,7 @@ if [ "$mode" = x11 ]; then
     fi
 fi
 # Rebuild the standard libraries and command tree from Limbo source.
-for d in appl/lib appl/cmd appl/tiny
+for d in appl/lib appl/cmd appl/tiny appl/math
 do
     echo "Building $d"
     (cd "$d"; mk install)

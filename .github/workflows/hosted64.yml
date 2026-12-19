@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-14]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -25,7 +25,15 @@ jobs:
           path: ${{ runner.temp }}/hosted64-release/
           if-no-files-found: error
   linux-x11:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +45,7 @@ jobs:
         run: xvfb-run -a env INFERNO_TEST_TK=1 ./release-hosted64.sh --x11 "$RUNNER_TEMP/hosted64-release"
       - uses: actions/upload-artifact@v4
         with:
-          name: hosted64-x11-linux-amd64
+          name: hosted64-x11-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/hosted64-release/
           if-no-files-found: error
   apple-x11:

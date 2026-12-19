@@ -120,6 +120,15 @@ if [ "$platform" = Linux/amd64 ]; then
     test "$out" = "HOSTED64-EXCEPTION PASS"
     printf '%s\n' "HOSTED64-JIT-EXCEPTION PASS"
 fi
+# These math modules are runtime dependencies of wm/polyhedra and wm/collide.
+# Check the installed Dis modules and data even in the console distribution.
+"$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-polyhedra-probe.dis" tests/hosted64/polyhedra-probe.b
+out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-polyhedra-probe.dis </dev/null)
+printf '%s\n' "$out"
+test "$out" = "HOSTED64-POLYHEDRA PASS"
+out=$("$emu" -r "$ROOT" -c1 -d /tmp/hosted64-polyhedra-probe.dis </dev/null)
+test "$out" = "HOSTED64-POLYHEDRA PASS"
+printf '%s\n' "HOSTED64-POLYHEDRA-JIT PASS"
 # The console emulator can provide a private memory display for Tk tests.
 # For an X11 build, opt in with INFERNO_TEST_TK=1 and a working DISPLAY.
 if { [ -x "$bin/emu-headless" ] && cmp -s "$emu" "$bin/emu-headless"; } ||

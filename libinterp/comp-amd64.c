@@ -1424,15 +1424,22 @@ comp(Inst *i)
 	case IMODW:
 	case IDIVW:
 	case IMULW:
-		midw(i, Oldw, RAX);
+		mid(i, Oldw, RAX);
 		opwld(i, Oldw, RTMP);
-		if(i->op == IMULW || i->op == IMULL)
+		/* Both Dis WORD and big are 64 bits in the hosted ABI.
+		 * Use MULQ/CQO/IDIVQ and retain the full signed remainder. */
+		if(i->op == IMULW || i->op == IMULL){
+			rex();
 			gen2(0xf7, (3<<6)|(4<<3)|RTMP);
-		else {
-			genb(Ocdq);
-			gen2(0xf7, (3<<6)|(7<<3)|RTMP);	// IDIV AX, RTMP
-			if(i->op == IMODW)
-				genb(0x90+RDX);		// XCHG	AX, DX
+		}else{
+			rex();
+			genb(Ocdq);	/* CQO: sign-extend RAX into RDX:RAX */
+			rex();
+			gen2(0xf7, (3<<6)|(7<<3)|RTMP);	/* IDIVQ */
+			if(i->op == IMODW || i->op == IMODL){
+				rex();
+				genb(0x90+RDX);	/* XCHG RAX, RDX */
+			}
 		}
 		opwst(i, Ostw, RAX);
 		break;

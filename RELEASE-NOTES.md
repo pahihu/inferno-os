@@ -15,11 +15,18 @@ string is retained; HOSTED64-VERSION identifies this distribution.
 - Linux AMD64 hosted runtime retains its previous default.
 - Linux ARM64 selects the shared hybrid JIT with explicit `-c1`, using
   a page-aligned W^X executable arena; interpretation remains the default.
-  Raspberry Pi hardware validation is pending.
+  Startup was confirmed on Raspberry Pi 5 (Debian Trixie); native release
+  benchmark and GUI qualification remain pending.
 - Post-RC1 Linux allocator fix: namespace lib9's `strdup` on hosted
   AMD64/ARM64 so X11 and other ELF shared libraries use libc's matching
   allocation/free pair. The smoke suite now tests this with a preloaded
   native shared library, without needing an X server.
+- Linux ARM64 release packaging and benchmark support, with console and
+  X11 archive variants.
+- Build the math module tree for every host; smoke-test the Polyhedra and
+  Polyfill dependencies and bundled geometry data in both execution modes.
+- Fix AMD64 JIT 64-bit multiplication, signed division and remainder
+  (including big remainder), exposed by Polyhedra scan conversion.
 - All packaged Dis modules are rebuilt from sources, including Acme
   applications when building X11. No old 32-bit Dis modules are packaged.
 
@@ -88,7 +95,8 @@ revision; a manual check of those applications in the extracted X11
 release archive is still recommended. See SMOKE.txt for automatic results.
 
 This hosted release does not qualify legacy 32-bit or native kernels,
-Linux ARM64 JIT, all optional applications or networking and crypto paths.
+full Linux ARM64 GUI/release qualification, all optional applications or
+network and crypto paths.
 Indirect operations, GC, channel operations and other complex instructions
 continue to use Dis interpretation. Report failures with the source
 revision in HOSTED64-BUILD and the full test output.

@@ -36,7 +36,7 @@ Use the original master branch for those builds.
 
 ### Build a fresh console installation
 
-On Linux AMD64 or native Apple Silicon (Xcode command line tools required):
+On Linux AMD64/ARM64 or native Apple Silicon (Xcode command line tools required):
 
 ```sh
 ./build-hosted64.sh ../inferno-hosted64
@@ -44,7 +44,8 @@ On Linux AMD64 or native Apple Silicon (Xcode command line tools required):
 
 The script exports the committed source revision to a **new** directory,
 bootstraps native mk, iyacc and Limbo, builds the hosted emulator, and rebuilds
-the standard command and library Dis modules. It does not modify the source
+the standard command, library and math Dis modules (including the
+Polyhedra and Polyfill modules used by the window manager). It does not modify the source
 checkout. It also executes tests/hosted64/smoke.sh. Run the exact executable
 printed by the script, or e.g. on Apple Silicon:
 
@@ -96,6 +97,9 @@ matching, wildcards, typed exceptions and locals cleanup. An illegal
 interpreter instruction now prints its module path and instruction number
 (or a PC outside the module text) before reporting the normal Dis exception.
 Include that diagnostic and the smoke-test output when reporting a failure.
+The `HOSTED64-POLYHEDRA PASS` and `HOSTED64-POLYHEDRA-JIT PASS` checks
+load both installed math modules, parse the bundled polyhedra data and
+exercise Z-buffer operations without needing a window manager.
 
 The Files application (wm/ftree) exposed a shared Tk canvas use-after-free
 when removing a tag from its own items. The console smoke suite now tests
@@ -173,7 +177,8 @@ release suite on a physical Apple M2 Pro.
 
 ### Build and package a release candidate
 
-On the target native host, from the committed source checkout:
+On the target native host (Linux AMD64, Linux ARM64 or Apple Silicon),
+from the committed source checkout:
 
 ```sh
 ./release-hosted64.sh ../release-out             # console only
@@ -186,6 +191,10 @@ checks startup again. It writes versioned tar.gz archives, SHA-256
 file checksums, and smoke/benchmark logs. Build and packaging are also
 available through the Hosted 64-bit GitHub Actions workflow. The X11
 variant requires XQuartz on macOS; the console variant does not.
+On Raspberry Pi 5 running 64-bit Debian the archive names include
+`linux-arm64-console` or `linux-arm64-x11`. Interpretation is still
+the default; use `./run-inferno -c1` or `./run-inferno-wm -c1` to
+enable the hybrid JIT.
 
 After extraction, use `./run-inferno`, `./run-inferno -c0`, or (X11 variant)
 `./run-inferno-wm`. The latter accepts emulator options such as `-c0`.
@@ -233,8 +242,9 @@ for the raw measurements and tested revision.
 * Darwin ARM64: native hybrid JIT enabled by default. The native
   0.1.0-rc1 release build passed the smoke suite, selection and
   override checks, relocation, and benchmark on physical Apple M2 Pro.
-* Linux ARM64 uses the shared hybrid JIT with explicit `-c1`; native
-  Raspberry Pi verification is pending.
+* Linux ARM64 uses the shared hybrid JIT with explicit `-c1`; startup
+  has been confirmed on Raspberry Pi 5 (Debian Trixie). Native release
+  benchmark and GUI qualification are pending.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto
   need further regression coverage. This is a port candidate, not a production
