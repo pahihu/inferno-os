@@ -1,0 +1,63 @@
+Inferno hosted64 0.1.0-rc1 - native Apple Silicon qualification
+Source: tester-supplied release-hosted64.sh --x11 output, 2026-12-18
+revision=f810aa77471b95a21e0b6dbe644edecab7f25d67
+tree=2ffbb704b30a6317b9387d731b4e2683d79f1e95
+platform=MacOSX/arm64
+mode=x11
+Machine: Mac14,12, Apple M2 Pro
+macOS: 26.7.3 (25G342)
+Darwin: 25.6.0
+Native binaries: emu, emu-headless and limbo: Mach-O 64-bit executable arm64
+emu: XQuartz libX11.6.dylib, libXext.6.dylib, libSystem.B.dylib
+emu-headless: libSystem.B.dylib only
+
+Qualification: reported PASS for build and relocated runtime smoke suites,
+interpreter and default JIT selection/overrides, native encoder execution,
+native scalar blocks/branch/shift/division/real, MUSTCOMPILE, DONTCOMPILE,
+Loader.compile, exception handling, windowed shell console transport, Tk
+canvas operations in both modes, relocated startup and benchmark checksums.
+The release script completed and emitted the X11 archive:
+inferno-hosted64-0.1.0-rc1-macos-arm64-x11.tar.gz
+The archive bytes and checksum were not independently inspected here.
+
+Benchmark methodology: 2,000,000 iterations/workload, 5 alternating runs/mode,
+warmup before timing. Elapsed in-Dis milliseconds (includes scheduling,
+excludes startup/compilation). Mode 0 = interpreter, mode 1 = hybrid JIT.
+
+mode run workload ms checksum
+0 1 scalar 135 46638
+0 1 real 84 4091
+0 1 mixed 134 152384
+1 1 scalar 41 46638
+1 1 real 101 4091
+1 1 mixed 107 152384
+1 2 scalar 41 46638
+1 2 real 101 4091
+1 2 mixed 106 152384
+0 2 scalar 126 46638
+0 2 real 83 4091
+0 2 mixed 134 152384
+0 3 scalar 124 46638
+0 3 real 84 4091
+0 3 mixed 134 152384
+1 3 scalar 41 46638
+1 3 real 100 4091
+1 3 mixed 107 152384
+1 4 scalar 41 46638
+1 4 real 100 4091
+1 4 mixed 108 152384
+0 4 scalar 124 46638
+0 4 real 84 4091
+0 4 mixed 133 152384
+0 5 scalar 124 46638
+0 5 real 84 4091
+0 5 mixed 133 152384
+1 5 scalar 41 46638
+1 5 real 101 4091
+1 5 mixed 107 152384
+
+workload        interp_ms       jit_ms    speedup
+scalar                124           41      3.02x
+real                   84          101      0.83x
+mixed                 134          107      1.25x
+HOSTED64-BENCHMARK PASS

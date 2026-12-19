@@ -77,3 +77,9 @@ FPcontrol(ulong fcr, ulong mask)
 	setfcr(fcr9);
 	return(old&mask);
 }
+
+#ifdef MACOSX_ARM64
+#include <fenv.h>
+void FPsave(void *env) { fegetenv((fenv_t *)env); }
+void FPrestore(void *env) { fesetenv((fenv_t *)env); }
+#endif

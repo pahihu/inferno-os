@@ -15,6 +15,7 @@ FILES=\
 	mpfactorial\
 	mpmul\
 	mpleft\
+	mplogic\
 	mpright\
 	mpvecadd\
 	mpvecsub\

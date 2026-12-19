@@ -1,8 +1,11 @@
-#include <lib9.h>
+#include "lib9.h"
 #include "isa.h"
 #include "interp.h"
 #include "raise.h"
 #include "pool.h"
+
+#define DBG if(cflag > 5) print
+//static int debug = 0;
 
 REG	R;			/* Virtual Machine registers */
 String	snil;			/* String known to be zero length */
@@ -12,8 +15,9 @@ String	snil;			/* String known to be zero length */
 
 #define OP(fn)	void fn(void)
 #define B(r)	*((BYTE*)(R.r))
-#define W(r)	*((WORD*)(R.r))
-#define UW(r)	*((UWORD*)(R.r))
+#define W(r)	*((long*)(R.r))
+#define UW(r)	*((unsigned long*)(R.r))
+#define DW(r)	*((LONG*)(R.r))
 #define F(r)	*((REAL*)(R.r))
 #define V(r)	*((LONG*)(R.r))	
 #define UV(r)	*((ULONG*)(R.r))	
@@ -32,9 +36,9 @@ OP(negf) { F(d) = -F(s); }
 OP(jmp)  { JMP(d); }
 OP(movpc){ T(d) = &R.M->prog[W(s)]; }
 OP(movm) { memmove(R.d, R.s, W(m)); }
-OP(lea)  { W(d) = (WORD)R.s; }
+OP(lea)  { P(d) = (WORD*)R.s; }
 OP(movb) { B(d) = B(s); }
-OP(movw) { W(d) = W(s); }
+OP(movw) { DW(d) = DW(s); }  /* TODO this instruction is used by LImbo to move the address of a Channel when creating Alt structure*/
 OP(movf) { F(d) = F(s); }
 OP(movl) { V(d) = V(s); }
 OP(cvtbw){ W(d) = B(s); }
@@ -214,58 +218,73 @@ OP(iexpf)
 }
 OP(indx)
 {
-	ulong i;
+	uintptr i;
 	Array *a;
 
 	a = A(s);
 	i = W(d);
-	if(a == H || i >= a->len)
+	DBG("indx a %p a->len %zd i %zd\n", a, a->len, i);
+	if(a == H || i >= a->len){
+	print("indx a %p a->len %zd i %zd\n", a, a->len, i);
 		error(exBounds);
-	W(m) = (WORD)(a->data+i*a->t->size);
+	}
+	P(m) = (WORD*)(a->data+i*a->t->size);
 }
 OP(indw)
 {
-	ulong i;
+	uintptr i;
 	Array *a;
 
 	a = A(s);
 	i = W(d);
-	if(a == H || i >= a->len)
+	DBG("indw a %p a->len %zd i %zd\n", a, a->len, i);
+	if(a == H || i >= a->len){
+	print("indw a %p a->len %zd i %zd\n", a, a->len, i);
 		error(exBounds);
-	W(m) = (WORD)(a->data+i*sizeof(WORD));
+	}
+	P(m) = (WORD*)(a->data+i*sizeof(WORD));
 }
 OP(indf)
 {
-	ulong i;
+	uintptr i;
 	Array *a;
 
 	a = A(s);
 	i = W(d);
-	if(a == H || i >= a->len)
+	DBG("indf a %p a->len %zd i %zd\n", a, a->len, i);
+	if(a == H || i >= a->len){
+	print("indf a %p a->len %zd i %zd\n", a, a->len, i);
 		error(exBounds);
-	W(m) = (WORD)(a->data+i*sizeof(REAL));
+	}
+	P(m) = (WORD*)(a->data+i*sizeof(REAL));
 }
 OP(indl)
 {
-	ulong i;
+	uintptr i;
 	Array *a;
 
 	a = A(s);
 	i = W(d);
-	if(a == H || i >= a->len)
+	DBG("indl a %p a->len %zd i %zd\n", a, a->len, i);
+	if(a == H || i >= a->len){
+	print("indl a %p a->len %zd i %zd\n", a, a->len, i);
 		error(exBounds);
-	W(m) = (WORD)(a->data+i*sizeof(LONG));
+	}
+	P(m) = (WORD*)(a->data+i*sizeof(LONG));
 }
 OP(indb)
 {
-	ulong i;
+	uintptr i;
 	Array *a;
 
 	a = A(s);
 	i = W(d);
-	if(a == H || i >= a->len)
+	DBG("indb a %p a->len %zd a->data 0x%p i %zd\n", a, a->len, a->data, i);
+	if(a == H || i >= a->len){
+	print("indb a %p a->len %zd a->data 0x%p i %zd\n", a, a->len, a->data, i);
 		error(exBounds);
-	W(m) = (WORD)(a->data+i*sizeof(BYTE));
+	}
+	P(m) = (WORD*)(a->data+i*sizeof(BYTE));
 }
 OP(movp)
 {
@@ -323,7 +342,7 @@ OP(mnewz)
 
 	ml = *(Modlink**)R.s;
 	if(ml == H)
-		error(exModule);
+		errorf("mnewz: %s", exModule);
 	h = heapz(ml->type[W(m)]);
 	wp = R.d;
 	t = *wp;
@@ -348,10 +367,15 @@ OP(frame)
 	R.SP  = nsp;
 	f->t  = t;
 	f->mr = nil;
+	DBG("frame frame 0x%p t 0x%p t->size %d R.SP 0x%p\n",
+		f, t, t->size, R.SP);
 	if (t->np)
 		initmem(t, f);
 	T(d) = f;
 }
+/* from the module link loaded at src1 using the index src2
+   build the frame at dst
+ */
 OP(mframe)
 {
 	Type *t;
@@ -362,7 +386,7 @@ OP(mframe)
 
 	ml = *(Modlink**)R.s;
 	if(ml == H)
-		error(exModule);
+                errorf("mframe: %s", exModule);
 
 	o = W(m);
 	if(o >= 0){
@@ -377,15 +401,20 @@ OP(mframe)
 		R.s = t;
 		extend();
 		T(d) = R.s;
+		DBG("\t\textended frame at *R.d 0x%p\n", *(intptr**)R.d);
 		return;
 	}
 	f = (Frame*)R.SP;
 	R.SP = nsp;
 	f->t = t;
 	f->mr = nil;
+	DBG("\t\tmframe frame 0x%p t 0x%p t->size %d R.SP 0x%p\n",
+		f, t, t->size, R.SP);
 	if (t->np)
 		initmem(t, f);
 	T(d) = f;
+	DBG("\t\tframe at *R.d 0x%p is\n", *(intptr**)R.d);
+	if(0) showframe((void *)f, t);
 }
 void
 acheck(int tsz, int sz)
@@ -674,7 +703,7 @@ OP(mspawn)
 
 	ml = *(Modlink**)R.d;
 	if(ml == H)
-		error(exModule);
+                errorf("mspawn: %s", exModule);
 	if(ml->prog == nil)
 		error(exSpawn);
 	p = newprog(currun(), ml);
@@ -686,15 +715,32 @@ OP(mspawn)
 	newstack(p);
 	unframe();
 }
+void
+showREG(void)
+{
+	DBG("REG PC 0x%p MP 0x%p FP 0x%p SP 0x%p\n"
+		"\tTS 0x%p EX 0x%p M 0x%p IC %d\n"
+		"\txpc 0x%p s 0x%p d 0x%p m 0x%p\n",
+		R.PC, R.MP, R.FP, R.SP,
+		R.TS, R.EX, R.M, R.IC,
+		R.xpc, R.s, R.d, R.m);
+}
 OP(ret)
 {
 	Frame *f;
 	Modlink *m;
 
+	showREG();
 	f = (Frame*)R.FP;
+	DBG("Frame at 0x%p lr 0x%p fp 0x%p mr 0x%p t 0x%p\n",
+		f, f->lr, f->fp, f->mr, f->t);
+	/* showframe((void*)f, f->t); */
 	R.FP = f->fp;
 	if(R.FP == nil) {
 		R.FP = (uchar*)f;
+		/* clear error, if any,
+		 * goto vmachine()'s waserror() and
+		 * call progexit() there */
 		error("");
 	}
 	R.SP = (uchar*)f;
@@ -716,6 +762,11 @@ OP(ret)
 		R.MP = m->MP;
 	}
 }
+/* load src1, src2, dst
+   src1 pathname to the file containing the object code for a module
+   src2 address of linkage descriptor table, list of functions used from that module
+   dst  Modlink, mechanism to call those functions
+ */
 OP(iload)
 {
 	char *n;
@@ -733,6 +784,7 @@ OP(iload)
 		error("obsolete dis");
 	}
 
+	DBG("\t\tiload module %s for the ldt index %zd\n", n, W(m));
 	if(strcmp(n, "$self") == 0) {
 		m->ref++;
 		ml = linkmod(m, ldt, 0);
@@ -747,7 +799,8 @@ OP(iload)
 		m = readmod(n, lookmod(n), 1);
 		ml = linkmod(m, ldt, 1);
 	}
-
+	if(ml == nil)
+		print("iload module %s not loaded ml == nil\n", n);
 	mp = R.d;
 	t = *mp;
 	*mp = ml;
@@ -764,7 +817,7 @@ OP(mcall)
 
 	ml = *(Modlink**)R.d;
 	if(ml == H)
-		error(exModule);
+                errorf("mcall: %s", exModule);
 	f = T(s);
 	f->lr = R.PC;
 	f->fp = R.FP;
@@ -775,11 +828,21 @@ OP(mcall)
 	h = D2H(ml);
 	h->ref++;
 
+	DBG("\t\tmcall frame at *R.s 0x%p is\n", f);
+	if(0 && f->t != nil)
+		showframe((void *)f, f->t);
 	o = W(m);
-	if(o >= 0)
+	if(o >= 0){
 		l = &ml->links[o].u;
-	else
+		DBG("\t\tlink o %d %s\n",
+			o, ml->links[o].name);
+		DBG("\t\text o %d %s sig 0x%x\n",
+			o, ml->m->ext[o].name, ml->m->ext[o].sig);
+	}else{
 		l = &ml->m->ext[-o-1].u;
+		DBG("\t\text o %d %s sig 0x%x\n",
+			-o-1, ml->m->ext[-o-1].name, ml->m->ext[-o-1].sig);
+	}
 	if(ml->prog == nil) {
 		l->runt(f);
 		h->ref--;
@@ -808,10 +871,13 @@ OP(lena)
 	WORD l;
 	Array *a;
 
+	DBG("lena R.s 0x%zx\n", R.s);
 	a = A(s);
 	l = 0;
-	if(a != H)
+	if(a != H) {
 		l = a->len;
+		DBG("lena after A(s) l %zd a->len %zd\n", l, a->len);
+	}
 	W(d) = l;
 }
 OP(lenl)
@@ -1320,10 +1386,11 @@ OP(iraise)
 	p->exval = v;
 	h = D2H(v);
 	h->ref++;
-	if(h->t == &Tstring)
-		error(string2c((String*)v));
-	else
+	if(h->t == &Tstring){
+		 error(string2c((String*)v));
+	}else{
 		error(string2c(*(String**)v));
+	}
 }
 OP(mulx)
 {
@@ -1634,7 +1701,7 @@ movtmp(void)		/* Used by send & receive */
 {
 	Type *t;
 
-	t = (Type*)W(m);
+	t = (Type*)P(m);  //TODO: shouldn't this be R.M->type[W(m}] like movmp?
 
 	incmem(R.s, t);
 	if (t->np)
@@ -1668,9 +1735,46 @@ opinit(void)
 }
 
 void
+showprog(Prog *p)
+{
+	Type *t;
+	Frame *f;
+	Stkext *sx;
+	uchar *fp, *sp, *ex;
+
+	DBG("Prog state %d pid %d ticks %lud\n",
+		p->state, p->pid, p->ticks);
+	DBG("\tpc 0x%p module %s %s\n",
+		p->R.PC, p->R.M->m->name, p->R.M->m->path);
+	sp = p->R.SP;
+	ex = p->R.EX;
+	while(ex != nil) {
+		sx = (Stkext*)ex;
+		fp = sx->reg.tos.fu;
+		while(fp != sp) {
+			f = (Frame*)fp;
+			t = f->t;
+			if(t == nil)
+				t = sx->reg.TR;
+			fp += t->size;
+			DBG("\tFrame 0x%p type 0x%p type size %d\n",
+				f, t, t->size);
+		}
+		ex = sx->reg.EX;
+		sp = sx->reg.SP;
+	}
+}
+
+void
 xec(Prog *p)
 {
-	int op;
+	int op, prevop = -1;
+	uintptr pc, base, offset;
+	Inst *prevpc = nil, *prevbase = nil;
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+	int native;
+	Inst *nextpc;
+#endif
 
 	R = p->R;
 	R.MP = R.M->MP;
@@ -1683,15 +1787,63 @@ xec(Prog *p)
 		error(m);
 	}
 
-// print("%lux %lux %lux %lux %lux\n", (ulong)&R, R.xpc, R.FP, R.MP, R.PC);
-
+	// print("%lux %lux %lux %lux %lux\n", (uintptr)&R, R.xpc, R.FP, R.MP, R.PC);
+	showprog(p);
 	if(R.M->compiled)
 		comvec();
 	else do {
-		dec[R.PC->add]();
+		/* Do not decode operands at an invalid or misaligned Dis PC. */
+		pc = (uintptr)R.PC;
+		base = (uintptr)R.M->prog;
+		offset = pc - base;
+		if(pc < base || offset % sizeof(Inst) != 0 ||
+		   offset / sizeof(Inst) >= (uintptr)R.M->m->nprog) {
+			print("Dis fault: %s (%s): PC %p outside text %p (%d instructions)\n",
+				R.M->m->name, R.M->m->path, R.PC, R.M->prog, R.M->m->nprog);
+			if(prevpc != nil)
+				print("Previous Dis instruction: PC %p text %p opcode %d\n", prevpc, prevbase, prevop);
+			error(exOp);
+		}
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+		/* Preserve scheduler quanta and Dis exception/debugger PCs. */
+		if(R.M->m->jit != nil &&
+		   (native = arm64jitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nextpc)) > 0){
+			prevpc = R.PC+native-1;
+			prevbase = R.M->prog;
+			prevop = prevpc->op;
+			R.PC = nextpc;
+			R.IC -= native-1;
+			continue;
+		}
+#endif
 		op = R.PC->op;
+		if(op == INOP || op >= MAXDIS) {
+			print("Dis fault: %s (%s): instruction %d opcode %d address mode %.2ux\n",
+				R.M->m->name, R.M->m->path, (int)(offset / sizeof(Inst)),
+				op, R.PC->add);
+			if(prevpc != nil)
+				print("Previous Dis instruction: PC %p text %p opcode %d\n", prevpc, prevbase, prevop);
+			R.PC++;
+			error(exOp);
+		}
+		DBG("step: %p: %s pid %d state %d %4zd %D:\tR.PC->op=0x%x R.PC->add=0x%x\n",
+			p, R.M->m->name, p->pid, p->state, R.PC-R.M->prog, R.PC, R.PC->op,
+			R.PC->add);
+		prevpc = R.PC;
+		prevbase = R.M->prog;
+		prevop = op;
+		dec[R.PC->add]();
 		R.PC++;
 		optab[op]();
+/*		DBG(" end: %p: ", p);
+		DBG("%s ", R.M->m->name);
+		DBG("pid %d ", p->pid);
+		DBG("state %d", p->state);
+		DBG(" %4zd", R.PC-R.M->prog);
+		DBG(" %D:\t", R.PC);
+		DBG("R.PC->op=0x%x ", R.PC->op);
+		DBG("R.PC->add=0x%x\n", R.PC->add);
+*/
 	} while(--R.IC != 0);
 
 	p->R = R;

@@ -1,0 +1,59 @@
+CONF=emu-headless			#default configuration
+CONFLIST=emu-headless
+CLEANCONFLIST=
+
+SYSTARG=MacOSX
+<../../mkconfig
+SYSTARG=MacOSX
+
+INSTALLDIR=$ROOT/$SYSTARG/$OBJTYPE/bin	#path of directory where kernel is installed
+
+# Only the emu-x11 configuration supplies X11 flags. Keep the installation
+# prefix a single word: recursive mk recipes expand MKFLAGS as a word list.
+X11_PREFIX=/opt/X11
+X11LIBS=
+X11INCLUDES=
+
+<$ROOT/mkfiles/mkfile-$SYSTARG-$OBJTYPE	#set vars based on target system
+
+<| $SHELLNAME ../port/mkdevlist $CONF	#sets $IP, $DEVS, $PORT, $LIBS
+ARCHFILES=
+
+OBJ=\
+	asm-arm64.$O\
+	$ARCHFILES\
+	os-arm64.$O\
+	kproc-pthreads.$O\
+	segflush-$OBJTYPE.$O\
+	$CONF.root.$O\
+	lock.$O\
+	$DEVS\
+	$PORT\
+
+LIBNAMES=${LIBS:%=lib%.a}
+#libs=${LIBS:%=$ROOT/$OBJDIR/lib/lib%.a}
+
+HFILES=\
+
+CFLAGS='-DROOT="'$ROOT'"' -DEMU -I. -I../port -I$ROOT/$SYSTARG/$OBJTYPE/include -I$ROOT/include -I$ROOT/libinterp $CTHREADFLAGS $CFLAGS $EMUOPTIONS $X11INCLUDES
+SYSLIBS= $X11LIBS -lm -lpthread
+KERNDATE=`{$NDATE}
+#WRAP='-Wl,--wrap=malloc' '-Wl,--wrap=mallocz' '-Wl,--wrap=free' '-Wl,--wrap=realloc' '-Wl,--wrap=calloc'
+WRAP=
+
+default:V:	$O.$CONF
+
+$O.$CONF:	$OBJ $CONF.c $CONF.root.h $LIBNAMES
+	$CC $CFLAGS '-DKERNDATE='$KERNDATE $CONF.c
+	$LD $LDFLAGS $WRAP -o $target $OBJ $CONF.$O $LIBFILES $SYSLIBS
+
+install:V: $O.$CONF
+	cp $O.$CONF $INSTALLDIR/$CONF
+
+<../port/portmkfile
+
+devfs.$O:	../port/devfs-posix.c
+devds.$O:	../port/devds.c
+
+os-arm64.$O: ../Linux/os.c
+cmd-arm64.$O: ../Linux/cmd.c

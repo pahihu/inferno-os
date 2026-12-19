@@ -1,0 +1,32 @@
+TARGMODEL=	Posix
+TARGSHTYPE=	sh
+CPUS=		arm
+
+O=		o
+OS=		o
+
+AR=		ar
+ARFLAGS=	ruvs
+
+AS=		gcc -std=gnu11 -c 
+ASFLAGS=
+
+CC=		gcc -std=gnu11 -c 
+CFLAGS=		-g\
+		-O\
+		-Wuninitialized -Wunused-variable -Wreturn-type -Wimplicit\
+		-I$ROOT/Linux/arm64/include\
+		-I$ROOT/include\
+		-DLINUX_ARM64
+
+ANSICPP=
+LD=		gcc 
+LDFLAGS=	
+
+SYSLIBS=-lm
+
+YACC=		iyacc
+YFLAGS=		-d
+
+# Hosted ARM64 hybrid JIT, linked only into libinterp.
+JITFILES=jit-arm64.$O

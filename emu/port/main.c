@@ -6,15 +6,19 @@
 #include	"draw.h"
 #include	"version.h"
 
+#define DP if(1){}else print
+void	(*coherence)(void) = nil;	/* used by port/lock.c and port/win-x11a.c */
+int	exdebug = 0;
 int		rebootargc = 0;
 char**		rebootargv;
+char	gkscanid[32] = "";
 static	char	*imod = "/dis/emuinit.dis";
 extern	char*	hosttype;
-extern  char*	tkfont;	/* for libtk/utils.c */
-extern  int	tkstylus; /* libinterp/tk.c */
+extern char*	tkfont;	/* for libtk/utils.c */
+extern int	tkstylus;	/* libinterp/tk.c */
 extern	int	mflag;
 	int	dflag;
-	int vflag;
+	int	vflag;
 	Procs	procs;
 	char	*eve;
 	int	Xsize	= 640;
@@ -24,8 +28,14 @@ extern	int	mflag;
 	int	qflag;
 	int	xtblbit;
 	ulong	displaychan;
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+static int compileoption;
+char *cputype = "arm64";
+#elif defined(LINUX_AMD64) || defined(NT_AMD64)
+char *cputype = "amd64";
+#else
 char *cputype;
-void	(*coherence)(void) = nofence;
+#endif
 
 static void
 usage(void)
@@ -135,6 +145,9 @@ option(int argc, char *argv[], void (*badusage)(void))
 		if (!isnum(cp))
 			badusage();
 		cflag = atoi(cp);
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+		compileoption = 1;
+#endif
 		if(cflag < 0|| cflag > 9)
 			usage();
 		break;
@@ -182,7 +195,7 @@ option(int argc, char *argv[], void (*badusage)(void))
 		tkstylus = 1;
 		break;
 	case 'v':
-		vflag++;	/* print startup messages */
+		vflag = 1;	/* print startup messages */
 		break;
 	} ARGEND
 }
@@ -230,9 +243,11 @@ putenvqv(char *name, char **v, int n, int conf)
 void
 nofence(void)
 {
+	int i;
+	USED(i);
 }
 
-void
+int
 main(int argc, char *argv[])
 {
 	char *opt, *p;
@@ -246,6 +261,9 @@ main(int argc, char *argv[])
 	/* set default root now, so either $EMU or -r can override it later */
 	if((p = getenv("INFERNO")) != nil || (p = getenv("ROOT")) != nil)
 		strecpy(rootdir, rootdir+sizeof(rootdir), p);
+#ifdef MACOSX_ARM64
+	cflag = 1;  /* qualified default; environment and command line may override */
+#endif
 	opt = getenv("EMU");
 	if(opt != nil && *opt != '\0') {
 		enva[0] = "emu";
@@ -254,6 +272,16 @@ main(int argc, char *argv[])
 		option(envc, enva, envusage);
 	}
 	option(argc, argv, usage);
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+	if(cflag && !arm64jitinit()){
+		if(compileoption){
+			fprint(2, "ARM64 JIT: executable arena unavailable; run with -c0\n");
+			exits("JIT unavailable");
+		}
+		fprint(2, "ARM64 JIT: executable arena unavailable; using interpreter\n");
+		cflag = 0;
+	}
+#endif
 	eve = strdup("inferno");
 
 	opt = "interp";
@@ -303,7 +331,7 @@ emuinit(void *imod)
 	kbind("#U", "/", MAFTER|MCREATE);
 	setid(eve, 0);
 	kbind("#^", "/dev", MBEFORE);	/* snarf */
-	kbind("#^", "/chan", MBEFORE);
+	kbind("#^", "/chan", MBEFORE); 
 	kbind("#m", "/dev", MBEFORE);	/* pointer */
 	kbind("#c", "/dev", MBEFORE);
 	kbind("#p", "/prog", MREPL);
@@ -311,9 +339,11 @@ emuinit(void *imod)
 	kbind("#I", "/net", MAFTER);	/* will fail on Plan 9 */
 
 	/* BUG: we actually only need to do these on Plan 9 */
+	/*
 	kbind("#U/dev", "/dev", MAFTER);
 	kbind("#U/net", "/net", MAFTER);
 	kbind("#U/net.alt", "/net.alt", MAFTER);
+	*/
 
 	if(cputype != nil)
 		ksetenv("cputype", cputype, 1);
@@ -348,9 +378,16 @@ errorf(char *fmt, ...)
 void
 error(char *err)
 {
-	if(err != up->env->errstr && up->env->errstr != nil)
+	DP("error pid %d err %p %s up->nerr %d up->env->errstr %s getcallerpc %p\n",
+		up->pid, err, err, up->nerr, up->env->errstr, getcallerpc(&err));
+	DP("error pid %d err %p %s up->nerr %d getcallerpc %p\n",
+		up->pid, err, err, up->nerr, getcallerpc(&err));
+	if(err != up->env->errstr && up->env->errstr != nil){
 		kstrcpy(up->env->errstr, err, ERRMAX);
-//	ossetjmp(up->estack[NERR-1]);
+		DP("error after kstrcpy err %p %s up->nerr %d up->env->errstr %s\n",
+			err, err, up->nerr, up->env->errstr);
+	}
+	// ossetjmp(up->estack[NERR-1]);
 	nexterror();
 }
 
@@ -366,9 +403,26 @@ exhausted(char *resource)
 	error(buf);
 }
 
+/* os uses struct Label instead of jmp_buf */
+void
+showjmpbuf(char *str)
+{
+	DP("%p called %s pid %d up->nerr %d\n",
+		getcallerpc(&str), str, up->pid, up->nerr);
+	for(int i = 0; i<up->nerr; i++){
+		DP("	i %d: %p has %p",
+			i, up->estack[i], *(uintptr*)(up->estack[i]));
+		/* below segfaults on OpenBSD */
+		/* DP("has %p", **(uintptr**)(up->estack[i])); */
+		DP("\n");
+	}
+
+}
+
 void
 nexterror(void)
 {
+	showjmpbuf("nexterror");
 	oslongjmp(nil, up->estack[--up->nerr], 1);
 }
 

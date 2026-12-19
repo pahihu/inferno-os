@@ -54,8 +54,20 @@ init(ctxt : ref Draw->Context, argv : list of string)
 	rand = load Rand Rand->PATH;
 	daytime = load Daytime Daytime->PATH;
 	polyhedra = load Polyhedra Polyhedra->PATH;
+	if(polyhedra == nil){
+		sys->fprint(sys->fildes(2), "polyhedra: cannot load %s: %r\n", Polyhedra->PATH);
+		exit;
+	}
 	polyfill = load Polyfill Polyfill->PATH;
+	if(polyfill == nil){
+		sys->fprint(sys->fildes(2), "polyhedra: cannot load %s: %r\n", Polyfill->PATH);
+		exit;
+	}
 	smenu = load Smenu Smenu->PATH;
+	if(smenu == nil){
+		sys->fprint(sys->fildes(2), "polyhedra: cannot load %s: %r\n", Smenu->PATH);
+		exit;
+	}
 	rand->init(daytime->now());
 	daytime = nil;
 	polyfill->init();

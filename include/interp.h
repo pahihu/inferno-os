@@ -1,6 +1,17 @@
 typedef uchar		BYTE;		/* 8  bits */
-typedef int		WORD;		/* 32 bits */
-typedef unsigned int	UWORD;		/* 32 bits */
+/* moved the WORD and UWORD to 9front/amd64/include/u.h
+	with the goal of making it architecture specific */
+#ifdef _WIN64
+typedef vlong		WORD;		/* 64 bits (LLP64) */
+typedef uvlong		UWORD;		/* 64 bits (LLP64) */
+typedef vlong		INT;		/* 64 bits (matches LP64 long) */
+typedef uvlong		UINT;		/* 64 bits (matches LP64 unsigned long) */
+#else
+typedef long		WORD;		/* 64 bits */
+typedef unsigned long	UWORD;		/* 64 bits */
+typedef long		INT;		/* TODO should be 32 bits */
+typedef unsigned long	UINT;		/* TODO should be 32 bits */
+#endif
 typedef vlong		LONG;		/* 64 bits */
 typedef uvlong		ULONG;		/* 64 bits */
 typedef double		REAL;		/* 64 double IEEE754 */
@@ -29,7 +40,7 @@ enum
 
 	/* STRUCTALIGN is the unit to which the compiler aligns structs. */
 	/* It really should be defined somewhere else */
-	STRUCTALIGN = sizeof(int)	/* must be >=2 because of Strings */
+	STRUCTALIGN = sizeof(intptr)	/* must be >=2 because of Strings */
 };
 
 enum
@@ -88,10 +99,10 @@ union Stkext
 {
 	uchar	stack[1];
 	struct {
-		Type*	TR;
-		uchar*	SP;
-		uchar*	TS;
-		uchar*	EX;
+		Type*	TR;	/* type register */
+		uchar*	SP;	/* nil or prior stack extent's pointer to next available space */
+		uchar*	TS;	/* nil or prior stack extent's pointer to the last space */
+		uchar*	EX;	/* nil or pointer to prior Stackext */
 		union {
 			uchar	fu[1];
 			Frame	fr[1];
@@ -137,8 +148,8 @@ struct Progq
 	
 struct String
 {
-	int	len;		/* string length */
-	int	max;		/* maximum length in representation */
+	WORD	len;		/* string length */
+	WORD	max;		/* maximum length in representation */
 	char*	tmp;
 	union {
 	#define	Sascii	data.ascii
@@ -191,17 +202,17 @@ struct Altc
 
 struct Alt
 {
-	int	nsend;
-	int	nrecv;
+	intptr	nsend;
+	intptr	nrecv;
 	Altc	ac[1];
 };
 
 struct Type
 {
-	int	ref;
+	WORD	ref;
 	void	(*free)(Heap*, int);
 	void	(*mark)(Type*, void*);
-	int	size;
+	WORD	size;
 	int	np;
 	void*	destroy;
 	void*	initialize;
@@ -285,24 +296,36 @@ struct Module
 	char*	name;	/* Implements type */
 	char*	path;		/* File module loaded from */
 	Module*	link;		/* Links */
-	Link*	ext;		/* External dynamic links */
-	Import**	ldt;	/* Internal linkage descriptor tables */
+	Link*	ext;		/* External dynamic links, 
+				   list of functions exported by this module */
+	Import**	ldt;	/* Internal linkage descriptor tables,
+				   lists of functions imported by the current 
+				   module by module */
 	Handler*	htab;	/* Exception handler table */
-	ulong*	pctab;	/* dis pc to code pc when compiled */
+	uintptr*	pctab;	/* dis pc to code pc when compiled */
 	void*	dlm;		/* dynamic C module */
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+	void*	jit;	/* immutable native leaf blocks, Dis text retained */
+#endif
 };
 
 struct Modl
 {
 	Linkpc	u;		/* PC of Dynamic link */
 	Type*	frame;		/* Frame type for this entry */
+	char	*name;		/* name from the Link structure for
+					debugging info. could end
+					up being a dangling pointer
+					if destroylinks() takes 
+					down the underlying Link
+					structure? */
 };
 
 struct Modlink
 {
 	uchar*	MP;		/* Module data for this instance */
 	Module*	m;		/* The real module */
-	int	compiled;	/* Compiled into native assembler */
+	WORD	compiled;	/* Compiled into native assembler */
 	Inst*	prog;		/* text segment */
 	Type**	type;		/* Type descriptors */
 	uchar*	data;		/* for dynamic C modules */
@@ -313,7 +336,7 @@ struct Modlink
 /* must be a multiple of 8 bytes */
 struct Heap
 {
-	int	color;		/* Allocation color */
+	WORD	color;		/* Allocation color */
 	ulong	ref;
 	Type*	t;
 	ulong	hprof;	/* heap profiling */
@@ -335,15 +358,15 @@ struct Import
 struct Except
 {
 	char*	s;
-	ulong	pc;
+	uintptr	pc;
 };
 
 struct Handler
 {
-	ulong	pc1;
-	ulong	pc2;
-	ulong	eoff;
-	ulong	ne;
+	uintptr	pc1;
+	uintptr	pc2;
+	uintptr	eoff;
+	uintptr	ne;
 	Type*	t;
 	Except*	etab;
 };
@@ -395,6 +418,12 @@ extern	void*		checktype(void*, Type*, char*, int);
 extern	void		cmovw(void*, void*);
 extern	Channel*	cnewc(Type*, void (*)(void), int);
 extern	int		compile(Module*, int, Modlink*);
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+extern int arm64jitinit(void);
+extern int arm64jitcompile(Module*);
+extern int arm64jitrun(Module*, int, int, Inst**);
+extern void arm64jitfree(Module*);
+#endif
 extern	void		cqadd(Progq**, Prog*);
 extern	void		cqdel(Progq**);
 extern	void		cqdelp(Progq**, Prog*);
@@ -479,7 +508,7 @@ extern	Heap*		nheap(int);
 extern	void		noptrs(Type*, void*);
 extern	int		nprog(void);
 extern	void		opinit(void);
-extern	Module*		parsemod(char*, uchar*, ulong, Dir*);
+extern	Module*		parsemod(char*, uchar*, u32, Dir*);
 extern	Module*		parsedmod(char*, int, ulong, Qid);
 extern	void		prefabmodinit(void);
 extern	Prog*		progn(int);
@@ -496,7 +525,6 @@ extern	void		retstr(char*, String**);
 extern	void		rungc(Prog*);
 extern	void		runtime(Module*, Link*, char*, int, void(*)(void*), Type*);
 extern	void		safemem(void*, Type*, void (*)(void*));
-extern	int		segflush(void *, ulong);
 extern	void		isend(void);
 extern	void	setdbreg(uchar*);
 extern	uchar*	setdbloc(uchar*);
@@ -528,13 +556,13 @@ extern	int		runeslen(Rune*, int);
 extern	String*		c2string(char*, int);
 extern	char*		string2c(String*);
 extern	List*		cons(ulong, List**);
-extern	String*		slicer(ulong, ulong, String*);
+extern	String*		slicer(u32, u32, String*);
 extern	String*		addstring(String*, String*, int);
 extern	int		brpatch(Inst*, Module*);
 extern	void		readimagemodinit(void);
 
-#define	O(t,e)		((long)(&((t*)0)->e))
-#define	OA(t,e)		((long)(((t*)0)->e))
+#define	O(t,e)		((intptr)(&((t*)0)->e))
+#define	OA(t,e)		((intptr)(((t*)0)->e))
 
 #pragma	varargck	type	"D"	Inst*
 #pragma varargck argpos errorf 1

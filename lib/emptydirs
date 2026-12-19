@@ -85,3 +85,9 @@ tmp
 usr/inferno/charon
 usr/inferno/keyring
 usr/inferno/tmp
+Linux/amd64/bin
+Linux/amd64/lib
+Linux/arm64/bin
+Linux/arm64/lib
+MacOSX/arm64/bin
+MacOSX/arm64/lib

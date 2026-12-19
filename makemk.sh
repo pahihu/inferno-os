@@ -8,9 +8,9 @@
 
 # change these defines as appropriate here or in mkconfig
 # ROOT should be the root of the Inferno tree
-ROOT=/usr/inferno
-SYSTARG=FreeBSD
-OBJTYPE=386
+ROOT=${ROOT:-/usr/inferno}
+SYSTARG=Linux
+OBJTYPE=${objtype:-386}
 SYSTYPE=posix
 
 # if you have already changed mkconfig from the distribution, we'll use the definitions from that
@@ -19,8 +19,25 @@ grep -s 'SYSTARG=Plan9' mkconfig || . ./mkconfig
 PLAT=$ROOT/$SYSTARG/$OBJTYPE
 
 # you might need to adjust the CC, LD, AR, and RANLIB definitions after this point
-CC="p gcc -m32 -c -I$PLAT/include -I$ROOT/include -I$ROOT/utils/include"
-LD="p gcc -m32"
+LIB9EXTRA=
+MKOSFILES="Posix.c sh.c"
+MKLIBS=
+COMPILER=cc
+case "$SYSTARG/$OBJTYPE" in
+Linux/amd64|Linux/arm64) ARCHFLAGS=;;
+MacOSX/arm64) ARCHFLAGS="-arch arm64";;
+Nt/amd64)
+	ARCHFLAGS="-DNT_AMD64 -D_WIN32_WINNT=0x0600 -DROOT=\"$ROOT\" -Wno-deprecated-declarations -Wno-pointer-sign -Wno-format"
+	SYSTYPE=Nt
+	LIB9EXTRA="lock-Nt-amd64.c getcallerpc-Nt-amd64.c setfcr-Nt-amd64.c setbinmode-Nt.c"
+	MKOSFILES="Nt.c sh.c"
+	MKLIBS="-lws2_32"
+	COMPILER=gcc
+	;;
+*) ARCHFLAGS=-m32;;
+esac
+CC="p $COMPILER -std=gnu11 $ARCHFLAGS -c -I$PLAT/include -I$ROOT/include -I$ROOT/utils/include"
+LD="p $COMPILER $ARCHFLAGS"
 AR="p ar crvs"
 RANLIB=":"	# some systems still require `ranlib'
 
@@ -61,18 +78,28 @@ $RANLIB $PLAT/lib/libbio.a || error libbio ranlib failed
 
 # lib9
 cd $ROOT/lib9 || error cannot find lib9 directory
-CFILES="dirstat-$SYSTYPE.c rerrstr.c errstr-$SYSTYPE.c getuser-$SYSTYPE.c"	# system specific
+CFILES="dirstat-$SYSTYPE.c rerrstr.c errstr-$SYSTYPE.c getuser-$SYSTYPE.c $LIB9EXTRA"	# system specific
+if [ "$SYSTYPE" = Nt ]; then
+	CFILES="$CFILES getwd-Nt.c pread-Nt.c isnan-posix.c"
+fi
 CFILES="$CFILES charstod.c cleanname.c create.c dirwstat.c *print*.c *fmt*.c exits.c getfields.c  pow10.c print.c qsort.c rune.c runestrlen.c seek.c strdup.c strtoll.c utflen.c utfrrune.c utfrune.c utf*.c *str*cpy*.c"
 $CC $CFILES || error lib9 compilation failed
 $AR $PLAT/lib/lib9.a `ofiles $CFILES` || error lib9 ar failed
 $RANLIB $PLAT/lib/lib9.a || error lib9 ranlib failed
 
+# liballoc
+cd $ROOT/utils/liballoc || error cannot find liballoc directory
+CFILES="alloc.c"
+$CC $CFILES || error liballoc compilation failed
+$AR $PLAT/lib/liballoc.a `ofiles $CFILES` || error liballoc ar failed
+$RANLIB $PLAT/lib/liballoc.a || error liballoc randlib failed
+
 # mk itself
 cd $ROOT/utils/mk
-CFILES="Posix.c sh.c"	# system specific
+CFILES="$MKOSFILES"	# system specific
 CFILES="$CFILES arc.c archive.c bufblock.c env.c file.c graph.c job.c lex.c main.c match.c mk.c parse.c recipe.c rule.c run.c shprint.c symtab.c var.c varsub.c word.c"
 $CC $CFILES || error mk compilation failed
-$LD -o mk `ofiles $CFILES` $PLAT/lib/libregexp.a $PLAT/lib/libbio.a $PLAT/lib/lib9.a || error mk link failed
+$LD -o mk `ofiles $CFILES` $PLAT/lib/libregexp.a $PLAT/lib/libbio.a $PLAT/lib/lib9.a $PLAT/lib/liballoc.a $MKLIBS || error mk link failed
 cp mk $PLAT/bin || error mk binary install failed
 
 echo mk binary built successfully!
