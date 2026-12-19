@@ -9,7 +9,7 @@
 #define	A(r)	*((Array**)(r))
 
 Module*	modules;
-#ifdef MACOSX_ARM64
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
 int dontcompile = 1;
 #else
 int	dontcompile = 0; /* TODO compiler is broken on amd64 atleast */
@@ -611,7 +611,7 @@ parsemod(char *path, uchar *code, u32 length, Dir *dir)
 		m->entryt = m->type[entryt];
 	}
 
-#ifdef MACOSX_ARM64
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
 	/* A required module must obtain native code, even when automatic
 	 * compilation is off. DONTCOMPILE suppresses automatic JIT only. */
 	if(m->rt & MUSTCOMPILE){
@@ -700,7 +700,7 @@ freemod(Module *m)
 		free(m->type);
 	}
 	free(m->name);
-#ifdef MACOSX_ARM64
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
 	arm64jitfree(m);
 #endif
 	free(m->prog);

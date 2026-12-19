@@ -110,7 +110,7 @@ INFERNO_TEST_TK=1 tests/hosted64/smoke.sh
 Look for `HOSTED64-TK-CANVAS PASS` and, on JIT-enabled hosted targets,
 `HOSTED64-TK-CANVAS-JIT PASS`. Native macOS Files verification passed.
 
-### Apple Silicon JIT (enabled by default)
+### Hosted ARM64 hybrid JIT (default on Apple Silicon)
 
 On Apple Silicon, the hybrid JIT is selected automatically. Use `-c0`
 for interpreted Dis, `-c1` to explicitly enable JIT, or `-c2` for native
@@ -120,6 +120,9 @@ execution diagnostics:
 MacOSX/arm64/bin/emu -c1 -r "$PWD" /dis/wm/wm.dis
 ```
 
+On Linux ARM64, automatic compilation remains off by default. Enable the
+same hybrid JIT explicitly with `Linux/arm64/bin/emu -c1 -r "$PWD"`.
+
 For a console build omit the last argument. Use `-c2` to print a diagnostic
 when a module first actually executes a native block. The smoke suite checks
 the arithmetic result and this execution diagnostic on Apple Silicon and
@@ -128,7 +131,9 @@ then reruns the runtime, Shell and exception probes in JIT mode.
 The Darwin implementation uses a single bounded 64 MiB MAP_JIT arena with
 recycled module allocations. Code is generated in ordinary writable memory,
 copied with per-thread JIT write permission, restored to executable, non-writable access, and instruction caches are invalidated before publication.
-Normal heap memory is never executable on Darwin.
+Linux uses a dedicated 64 MiB reservation with page-aligned module slots
+and per-module RW-to-RX protection transitions (including 16 and 64 KiB
+kernel pages). Ordinary heap memory is non-executable on both ARM64 hosts.
 
 This is a **hybrid block JIT**, not the original full-module ARM64
 translator. Native blocks cover direct integer/byte/big moves, arithmetic
@@ -142,8 +147,8 @@ Floating-point arithmetic is isolated at a precise Dis exception PC.
 Calls, channels, memory allocation, pointer/GC operations, indirect operands,
 strings, complex cases, and conversions with exception-sensitive rounding
 continue to use the existing interpreter. Dis PCs and debugger/GC semantics
-are preserved. The original native-PC translator is not enabled on Darwin.
-The Linux AMD64 and original Linux ARM64 paths are unchanged.
+are preserved. The original native-PC translator is not enabled on either hosted ARM64 target.
+The Linux AMD64 path is unchanged.
 
 `MUSTCOMPILE` (`limbo -c`) requires native code for the module even with
 automatic JIT selection disabled; failure to obtain native blocks is an
@@ -153,7 +158,7 @@ module, overriding the automatic hint. Unlike the native-PC translator,
 the hybrid compiler retains the original Dis instructions for inspection.
 
 The smoke suite checks the encoder on every host and the emitted machine
-code itself on Apple Silicon. It also requires actual native execution
+code itself on both hosted ARM64 targets. It also requires actual native execution
 diagnostics for branches, shifts, division and real arithmetic, tests
 compiler hints and explicit loading, and runs existing Shell, exception,
 and Tk probes in both modes.
@@ -228,7 +233,8 @@ for the raw measurements and tested revision.
 * Darwin ARM64: native hybrid JIT enabled by default. The native
   0.1.0-rc1 release build passed the smoke suite, selection and
   override checks, relocation, and benchmark on physical Apple M2 Pro.
-* Linux ARM64 uses the inferno64 ARM64 JIT sources but is not yet verified.
+* Linux ARM64 uses the shared hybrid JIT with explicit `-c1`; native
+  Raspberry Pi verification is pending.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto
   need further regression coverage. This is a port candidate, not a production

@@ -27,3 +27,6 @@ SYSLIBS=-lm
 
 YACC=		iyacc
 YFLAGS=		-d
+
+# Hosted ARM64 hybrid JIT, linked only into libinterp.
+JITFILES=jit-arm64.$O

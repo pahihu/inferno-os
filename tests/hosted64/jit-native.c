@@ -1,8 +1,10 @@
-/* Execute encoder output on Apple Silicon independently of the Dis scheduler. */
+/* Execute encoder output on hosted ARM64 independently of the Dis scheduler. */
 #include <stdio.h>
 #include <sys/mman.h>
+#ifdef __APPLE__
 #include <pthread.h>
 #include <libkern/OSCacheControl.h>
+#endif
 #include <math.h>
 #include "lib9.h"
 #include "isa.h"
@@ -10,6 +12,7 @@
 #include "jit-arm64-emit.h"
 
 static uint *code;
+static size_t codesize;
 static uintptr frame[32], data[32];
 static int fails;
 
@@ -31,12 +34,27 @@ run(Inst *i)
 		check(0, "missing native lowering");
 		return 0;
 	}
+#ifdef __APPLE__
 	pthread_jit_write_protect_np(0);
+#else
+	if(mprotect(code, codesize, PROT_READ|PROT_WRITE) < 0){
+		check(0, "mprotect RW");
+		return 0;
+	}
+#endif
 	code[0] = 0xd503245fU;
 	memmove(code+1, e.w, e.n*sizeof(uint));
 	code[e.n+1] = 0xd65f03c0U;
+#ifdef __APPLE__
 	pthread_jit_write_protect_np(1);
 	sys_icache_invalidate(code, (e.n+2)*sizeof(uint));
+#else
+	if(mprotect(code, codesize, PROT_READ|PROT_EXEC) < 0){
+		check(0, "mprotect RX");
+		return 0;
+	}
+	__builtin___clear_cache((char*)code, (char*)(code+e.n+2));
+#endif
 	fn = (uintptr(*)(uchar*, uchar*))code;
 	return fn((uchar*)frame, (uchar*)data);
 }
@@ -57,14 +75,23 @@ main(void)
 	uint branches[] = { IBEQF, IBNEF, IBLTF, IBLEF, IBGTF, IBGEF };
 	int expected[] = { 0, 1, 0, 0, 0, 0 };
 	int k;
+#ifdef __APPLE__
+	codesize = 16384;
 	if(!pthread_jit_write_protect_supported_np()){
 		fprintf(stderr, "JIT native: MAP_JIT unsupported\n");
 		return 1;
 	}
-	code = mmap(nil, 16384, PROT_READ|PROT_WRITE|PROT_EXEC,
+	code = mmap(nil, codesize, PROT_READ|PROT_WRITE|PROT_EXEC,
 		MAP_PRIVATE|MAP_ANON|MAP_JIT, -1, 0);
+#else
+	long pagesize = sysconf(_SC_PAGESIZE);
+	if(pagesize <= 0)
+		return 1;
+	codesize = pagesize;
+	code = mmap(nil, codesize, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+#endif
 	if(code == MAP_FAILED){
-		perror("MAP_JIT");
+		perror("JIT mmap");
 		return 1;
 	}
 	memset(&i, 0, sizeof i);
@@ -149,7 +176,7 @@ main(void)
 	data[2] = bits(1.0);
 	i.op = IBLTF;
 	check(run(&i) == 1, "ordered real comparison");
-	munmap(code, 16384);
+	munmap(code, codesize);
 	if(fails)
 		return 1;
 	printf("HOSTED64-ARM64-NATIVE-ENCODER PASS\n");

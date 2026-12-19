@@ -432,7 +432,7 @@ Loader_compile(void *a)
 		kwerrstr("compiled module");
 		return;
 	}
-#ifdef MACOSX_ARM64
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
 	/* The hybrid compiler preserves Dis text and all existing Modlinks.
 	 * An explicit request overrides the automatic compilation hint. */
 	if(cflag || f->flag){

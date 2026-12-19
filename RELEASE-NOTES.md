@@ -13,6 +13,9 @@ string is retained; HOSTED64-VERSION identifies this distribution.
   (modules explicitly requiring native compilation are an exception).
 - Dedicated MAP_JIT executable arena; ordinary heap remains non-executable.
 - Linux AMD64 hosted runtime retains its previous default.
+- Linux ARM64 selects the shared hybrid JIT with explicit `-c1`, using
+  a page-aligned W^X executable arena; interpretation remains the default.
+  Raspberry Pi hardware validation is pending.
 - Post-RC1 Linux allocator fix: namespace lib9's `strdup` on hosted
   AMD64/ARM64 so X11 and other ELF shared libraries use libc's matching
   allocation/free pair. The smoke suite now tests this with a preloaded

@@ -3,8 +3,8 @@
 #include "interp.h"
 #include "raise.h"
 
-#ifdef MACOSX_ARM64
-/* Darwin uses jit-arm64.c; full native PC translation is not qualified. */
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+/* Hosted ARM64 uses jit-arm64.c; full native PC translation is not qualified. */
 void (*comvec)(void);
 int
 compile(Module *m, int size, Modlink *ml)
@@ -2451,4 +2451,4 @@ bad:
 	return 0;
 }
 
-#endif /* MACOSX_ARM64 */
+#endif /* hosted ARM64 */

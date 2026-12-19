@@ -1,11 +1,13 @@
 /*
- * Hosted Apple Silicon JIT.  The legacy ARM64 full-module translator remains
- * disabled on Darwin: its native PC relocation and helper calls need work.
+ * Hosted ARM64 JIT.  The legacy ARM64 full-module translator remains
+ * disabled on Darwin and Linux: its native PC relocation and helper calls need work.
  * This block compiler retains Dis PCs and the interpreter's ABI and GC.
  */
-#ifdef MACOSX_ARM64
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
 #include <sys/mman.h>
+#ifdef MACOSX_ARM64
 #include <pthread.h>
+#endif
 #include "lib9.h"
 #include "isa.h"
 #include "interp.h"
@@ -36,26 +38,48 @@ struct JitModule {
 /*
  * Single MAP_JIT reservation, so hardened-runtime builds do not need multiple
  * JIT mappings.  Slot bitmap and all compiler metadata live in normal RW data.
+ * Linux uses a PROT_NONE reservation with per-module RW to RX transitions.
  * Allocation, publication, execution and reclamation run under the Dis VM lock.
  */
 static uchar *arena;
 static uchar occupied[JitSlots];
+static usize slotsize = JitSlot;
+static int nslots = JitSlots;
 
 int
 arm64jitinit(void)
 {
 	void *p;
+#ifdef LINUX_ARM64
+	long pagesize;
+#endif
 
 	if(arena != nil)
 		return 1;
+#ifdef MACOSX_ARM64
 	if(!pthread_jit_write_protect_supported_np())
 		return 0;
 	p = mmap(nil, JitArenaSize, PROT_READ|PROT_WRITE|PROT_EXEC,
 		MAP_PRIVATE|MAP_ANON|MAP_JIT, -1, 0);
+#else
+	/* Linux ARM64 supports 4, 16 and 64 KiB kernel pages. A slot must
+	 * never share a page with another module when permissions change. */
+	pagesize = sysconf(_SC_PAGESIZE);
+	if(pagesize <= 0 || pagesize > JitArenaSize)
+		return 0;
+	if((usize)pagesize > slotsize)
+		slotsize = pagesize;
+	if(slotsize % pagesize || JitArenaSize % slotsize)
+		return 0;
+	nslots = JitArenaSize/slotsize;
+	p = mmap(nil, JitArenaSize, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+#endif
 	if(p == MAP_FAILED)
 		return 0;
 	arena = p;
+#ifdef MACOSX_ARM64
 	pthread_jit_write_protect_np(1);
+#endif
 	return 1;
 }
 
@@ -64,7 +88,7 @@ jitreserve(int slots)
 {
 	int i, n, start;
 
-	for(i = n = 0; i < JitSlots; i++){
+	for(i = n = 0; i < nslots; i++){
 		if(occupied[i]){
 			n = 0;
 			continue;
@@ -200,7 +224,7 @@ arm64jitcompile(Module *m)
 		}
 	}
 	size = pos*sizeof(uint);
-	slots = (size+JitSlot-1)/JitSlot;
+	slots = (size+slotsize-1)/slotsize;
 	slot = jitreserve(slots);
 	if(slot < 0){
 		free(buf);
@@ -211,16 +235,33 @@ arm64jitcompile(Module *m)
 	j->slots = slots;
 	/*
 	 * The only writable interval. No VM calls, allocation, callbacks or
-	 * possible Dis longjmp here. Write permission is per host thread.
+	 * possible Dis longjmp here. On Darwin write permission is per host thread.
 	 * Publish the entry table only after restoring RX and flushing caches.
 	 */
+#ifdef MACOSX_ARM64
 	pthread_jit_write_protect_np(0);
-	memmove(arena+slot*JitSlot, buf, size);
+	memmove(arena+slot*slotsize, buf, size);
 	pthread_jit_write_protect_np(1);
-	segflush(arena+slot*JitSlot, size);
+#else
+	/* Only the reserved pages are writable. No RWX mappings, including
+	 * on systems with pages larger than the original 4 KiB slot. */
+	if(mprotect(arena+slot*slotsize, slots*slotsize, PROT_READ|PROT_WRITE) < 0)
+		goto publishfailed;
+	memmove(arena+slot*slotsize, buf, size);
+	if(mprotect(arena+slot*slotsize, slots*slotsize, PROT_READ|PROT_EXEC) < 0)
+		goto publishfailed;
+#endif
+	segflush(arena+slot*slotsize, size);
 	free(buf);
 	m->jit = j;
 	return 1;
+#ifdef LINUX_ARM64
+publishfailed:
+	memset(occupied+slot, 0, slots);
+	free(buf);
+	free(j);
+	return 0;
+#endif
 }
 
 int
@@ -257,7 +298,7 @@ arm64jitrun(Module *m, int index, int budget, Inst **nextpc)
 		if(t == nil || t->size < b->mp)
 			return 0;
 	}
-	fn = (uintptr(*)(uchar*, uchar*))(arena+j->slot*JitSlot+b->off);
+	fn = (uintptr(*)(uchar*, uchar*))(arena+j->slot*slotsize+b->off);
 	/* New interpreter threads start RX; every publisher restores RX too.
 	 * FP operations are standalone, with the same exception PC as Dis. */
 	if(b->features & JitReals)

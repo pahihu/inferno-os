@@ -370,9 +370,9 @@ dopoolalloc(Pool *p, uintptr asize, uintptr pc)
 	}
 
 	p->nbrk++;
-#if defined(MACOSX_ARM64)
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
 	t = (Bhdr *) mmap(0, alloc, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
-#elif defined(LINUX_AMD64) || defined(LINUX_ARM64)
+#elif defined(LINUX_AMD64)
 	t = (Bhdr *) mmap(0, alloc, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 #else
 	t = (Bhdr *)sbrk(alloc);

@@ -57,11 +57,25 @@ if [ "$platform" = MacOSX/arm64 ]; then
     printf '%s\n' "$out" | grep -E ' main .* interp$'
     printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
     printf '%s\n' "HOSTED64-ARM64-DEFAULT-JIT PASS"
+fi
+if [ "$platform" = MacOSX/arm64 ] || [ "$platform" = Linux/arm64 ]; then
     cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
         tests/hosted64/jit-native.c -o "$ROOT/tmp/hosted64-jit-native"
     "$ROOT/tmp/hosted64-jit-native"
+    if [ "$platform" = Linux/arm64 ]; then
+        out=$("$emu" -v -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null)
+        printf '%s\n' "$out" | grep -E ' main .* interp$'
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+    fi
+    if [ "$platform" = Linux/arm64 ]; then
+        # The old translator broke Emuinit and could leave emu hanging.
+        # Match the shell's result, not the echoed input command.
+        out=$(printf 'echo HOSTED64-ARM64-STARTUP\nexit\n' | timeout 30 "$emu" -r "$ROOT" -c1)
+        printf '%s\n' "$out" | grep -E '(^|; )HOSTED64-ARM64-STARTUP$'
+        printf '%s\n' "HOSTED64-ARM64-STARTUP PASS"
+    fi
     # Require evidence that the actual probe (not merely emuinit) executed
-    # machine code on Apple Silicon.
+    # machine code on the ARM64 host.
     out=$("$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
     printf '%s\n' "$out" | grep -Fx 'ARM64 JIT: Arm64JitProbe native block executed'
     for kind in branch shift division real; do
@@ -114,7 +128,7 @@ if { [ -x "$bin/emu-headless" ] && cmp -s "$emu" "$bin/emu-headless"; } ||
     out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c0 -d /tmp/hosted64-tk-canvas-probe.dis </dev/null)
     printf '%s\n' "$out"
     test "$out" = "HOSTED64-TK-CANVAS PASS"
-    if [ "$platform" = MacOSX/arm64 ] || [ "$platform" = Linux/amd64 ]; then
+    if [ "$platform" = MacOSX/arm64 ] || [ "$platform" = Linux/arm64 ] || [ "$platform" = Linux/amd64 ]; then
         out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-tk-canvas-probe.dis </dev/null)
         test "$out" = "HOSTED64-TK-CANVAS PASS"
         printf '%s\n' "HOSTED64-TK-CANVAS-JIT PASS"
