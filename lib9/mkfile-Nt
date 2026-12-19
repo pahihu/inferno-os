@@ -5,6 +5,7 @@ TARGFILES=\
 	getuser-Nt.$O\
 	getwd-Nt.$O\
 	setbinmode-Nt.$O\
-	lock-Nt-386.$O\
+	lock-Nt-$OBJTYPE.$O\
+	$NT64FILES\
 	pread-Nt.$O\
 	isnan-posix.$O\

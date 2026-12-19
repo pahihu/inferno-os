@@ -1,0 +1,42 @@
+# Hosted 64-bit Windows (MinGW-w64 / llvm-mingw, MSYS shell, interpreter-only)
+# Overrides mkhost-Nt's rcsh settings without affecting legacy Nt/386.
+
+HOSTMODEL=	Nt
+TARGMODEL=	Nt
+SHELLTYPE=	sh
+SHELLNAME=	/bin/sh
+TARGSHTYPE=	sh
+CPUS=		amd64
+
+O=		o
+OS=		o
+
+AR=		ar
+ARFLAGS=	ruvs
+
+AS=		gcc -std=gnu11 -c
+ASFLAGS=
+
+CC=		gcc -std=gnu11 -c
+CFLAGS=		-g -O1\
+		-fno-strict-aliasing\
+		-fno-common\
+		-Wno-deprecated-declarations\
+		-Wno-pointer-sign\
+		-Wno-format\
+		-I$ROOT/Nt/amd64/include\
+		-I$ROOT/include\
+		-DNT_AMD64\
+		-D_WIN32_WINNT=0x0600
+
+ANSICPP=
+LD=		gcc
+LDFLAGS=
+
+SYSLIBS=	-lm -lws2_32
+
+YACC=		iyacc
+YFLAGS=		-d
+
+# Additional lib9 sources for hosted 64-bit Windows
+NT64FILES=	getcallerpc-Nt-amd64.$O setfcr-Nt-amd64.$O

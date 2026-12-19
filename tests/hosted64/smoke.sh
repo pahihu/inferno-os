@@ -6,18 +6,30 @@ case "$(uname -s)/$(uname -m)" in
 Linux/x86_64) platform=Linux/amd64;;
 Linux/aarch64) platform=Linux/arm64;;
 Darwin/arm64) platform=MacOSX/arm64;;
+MINGW64_NT-*/x86_64|MSYS_NT-*/x86_64) platform=Nt/amd64;;
 *) echo "unsupported host" >&2; exit 1;;
 esac
 bin="$ROOT/$platform/bin"
+exe=""
+cc=cc
+if [ "$platform" = Nt/amd64 ]; then
+    exe=".exe"
+    cc=gcc
+    ROOT=$(cygpath -m "$ROOT" 2>/dev/null || pwd -W 2>/dev/null || printf '%s' "$ROOT")
+    # Prevent MSYS/Git Bash from rewriting Inferno paths such as /tmp/... or /dis/...
+    MSYS_NO_PATHCONV=1
+    MSYS2_ARG_CONV_EXCL='*'
+    export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+fi
 case "${INFERNO_SMOKE_EMU:-emu}" in
-    emu|emu-headless) emu="$bin/${INFERNO_SMOKE_EMU:-emu}";;
+    emu|emu-headless) emu="$bin/${INFERNO_SMOKE_EMU:-emu}$exe";;
     *) echo "invalid INFERNO_SMOKE_EMU" >&2; exit 1;;
 esac
 unset EMU
 mkdir -p tmp
-cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
-    tests/hosted64/jit-emit.c -o "$ROOT/tmp/hosted64-jit-emit"
-"$ROOT/tmp/hosted64-jit-emit"
+$cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
+    tests/hosted64/jit-emit.c -o "$ROOT/tmp/hosted64-jit-emit$exe"
+"$ROOT/tmp/hosted64-jit-emit$exe"
 "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-probe.dis" tests/hosted64/probe.b
 # An ELF shared library must not bind strdup to Inferno's private allocator.
 # Test this without X11 headers, a display server, or particular NSS modules.
@@ -126,12 +138,14 @@ fi
 out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-polyhedra-probe.dis </dev/null)
 printf '%s\n' "$out"
 test "$out" = "HOSTED64-POLYHEDRA PASS"
-out=$("$emu" -r "$ROOT" -c1 -d /tmp/hosted64-polyhedra-probe.dis </dev/null)
-test "$out" = "HOSTED64-POLYHEDRA PASS"
-printf '%s\n' "HOSTED64-POLYHEDRA-JIT PASS"
+if [ "$platform" != Nt/amd64 ]; then
+    out=$("$emu" -r "$ROOT" -c1 -d /tmp/hosted64-polyhedra-probe.dis </dev/null)
+    test "$out" = "HOSTED64-POLYHEDRA PASS"
+    printf '%s\n' "HOSTED64-POLYHEDRA-JIT PASS"
+fi
 # The console emulator can provide a private memory display for Tk tests.
 # For an X11 build, opt in with INFERNO_TEST_TK=1 and a working DISPLAY.
-if { [ -x "$bin/emu-headless" ] && cmp -s "$emu" "$bin/emu-headless"; } ||
+if { [ -x "$bin/emu-headless$exe" ] && cmp -s "$emu" "$bin/emu-headless$exe"; } ||
    [ "${INFERNO_TEST_TK:-0}" = 1 ]; then
     "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-tk-canvas-probe.dis" tests/hosted64/tk-canvas-probe.b
     out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c0 -d /tmp/hosted64-tk-canvas-probe.dis </dev/null)

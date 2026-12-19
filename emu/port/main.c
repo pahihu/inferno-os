@@ -31,7 +31,7 @@ extern	int	mflag;
 #if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
 static int compileoption;
 char *cputype = "arm64";
-#elif defined(LINUX_AMD64)
+#elif defined(LINUX_AMD64) || defined(NT_AMD64)
 char *cputype = "amd64";
 #else
 char *cputype;

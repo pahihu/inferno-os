@@ -6,7 +6,8 @@ case "$(uname -s)/$(uname -m)" in
 Linux/x86_64) host=Linux; objtype=amd64;;
 Linux/aarch64) host=Linux; objtype=arm64;;
 Darwin/arm64) host=MacOSX; objtype=arm64;;
-*) echo "unsupported host; run on Linux x86_64/aarch64 or native Apple Silicon" >&2; exit 1;;
+MINGW64_NT-*/x86_64|MSYS_NT-*/x86_64) host=Nt; objtype=amd64;;
+*) echo "unsupported host; run on Linux x86_64/aarch64, native Apple Silicon, or MSYS2/MinGW64 x86_64" >&2; exit 1;;
 esac
 mode=console
 if [ "${1:-}" = --x11 ]; then mode=x11; shift; fi
@@ -24,6 +25,11 @@ revision=$(git -C "$src" rev-parse HEAD)
 git -C "$src" archive "$revision" | tar -xf - -C "$dest"
 cd "$dest"
 ROOT=$PWD
+if [ "$host" = Nt ]; then
+    ROOT=$(cygpath -m "$ROOT" 2>/dev/null || pwd -W 2>/dev/null || printf '%s' "$ROOT")
+    MKSH=$(command -v sh | xargs -r cygpath -m 2>/dev/null || command -v sh)
+    export MKSH
+fi
 export ROOT objtype
 # 64-bit Limbo changes the Dis frame/descriptor ABI, not just the host binary.
 find . -type f \( -name '*.dis' -o -name '*.sbl' \) -delete
@@ -48,14 +54,22 @@ do
 done
 tests/hosted64/x11-mkflags.sh
 mk mkdirs
-(cd "emu/$host"; mk CONF=emu-headless X11LIBS= install)
-cp "$bin/emu-headless" "$bin/emu"
+if [ "$host" = Nt ]; then
+    (cd "emu/$host"; mk -f mkfile-amd64 CONF=emu-headless X11LIBS= install)
+    cp "$bin/emu-headless.exe" "$bin/emu.exe"
+else
+    (cd "emu/$host"; mk CONF=emu-headless X11LIBS= install)
+    cp "$bin/emu-headless" "$bin/emu"
+fi
 if [ "$mode" = x11 ]; then
     if [ "$host" = MacOSX ]; then
         x11=${X11_PREFIX:-/opt/X11}
         case "$x11" in *[[:space:]]*) echo 'X11_PREFIX must contain no whitespace' >&2; exit 1;; esac
         (cd "emu/$host"; mk CONF=emu-x11 "X11_PREFIX=$x11" install)
         cp "$bin/emu-x11" "$bin/emu"
+    elif [ "$host" = Nt ]; then
+        (cd "emu/$host"; mk -f mkfile-amd64 CONF=emu-win X11LIBS= install)
+        cp "$bin/emu-win.exe" "$bin/emu.exe"
     else
         (cd "emu/$host"; mk CONF=emu install)
     fi

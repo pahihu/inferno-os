@@ -3,6 +3,17 @@
 #include "interp.h"
 #include "raise.h"
 
+#ifdef NT_AMD64
+/* Hosted Windows AMD64 is currently interpreter-only. */
+void (*comvec)(void);
+int
+compile(Module *m, int size, Modlink *ml)
+{
+	USED(m); USED(size); USED(ml);
+	return 0;
+}
+#else
+
 #define DOT			((uintptr)code)
 
 #define	RESCHED 1	/* check for interpreter reschedule */
@@ -2115,4 +2126,5 @@ bad:
 	free(base);
 	return 0;
 }
+#endif
 

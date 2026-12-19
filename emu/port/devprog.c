@@ -621,7 +621,11 @@ progheap(Heapqry *hq, char *va, int count, ulong offset)
 	Module *m;
 	Modlink *ml;
 	Channel *c;
+#ifdef _WIN64
+	uintptr addr;
+#else
 	ulong addr;
+#endif
 	String *ss;
 	union { REAL r; LONG l; WORD w[2]; } rock;
 	int i, s, n, len, signed_off;

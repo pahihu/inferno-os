@@ -1,10 +1,17 @@
 typedef uchar		BYTE;		/* 8  bits */
 /* moved the WORD and UWORD to 9front/amd64/include/u.h
 	with the goal of making it architecture specific */
+#ifdef _WIN64
+typedef vlong		WORD;		/* 64 bits (LLP64) */
+typedef uvlong		UWORD;		/* 64 bits (LLP64) */
+typedef vlong		INT;		/* 64 bits (matches LP64 long) */
+typedef uvlong		UINT;		/* 64 bits (matches LP64 unsigned long) */
+#else
 typedef long		WORD;		/* 64 bits */
 typedef unsigned long	UWORD;		/* 64 bits */
 typedef long		INT;		/* TODO should be 32 bits */
 typedef unsigned long	UINT;		/* TODO should be 32 bits */
+#endif
 typedef vlong		LONG;		/* 64 bits */
 typedef uvlong		ULONG;		/* 64 bits */
 typedef double		REAL;		/* 64 double IEEE754 */

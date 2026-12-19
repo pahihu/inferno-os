@@ -626,7 +626,11 @@ smalloc(uintptr size)
 
 /* this function signature is tied to the system's libc.h */
 void*
+#ifdef _WIN64
+kmalloc(size_t size)
+#else
 kmalloc(ulong size)
+#endif
 {
 	void *v;
 
@@ -644,7 +648,11 @@ kmalloc(ulong size)
 
 /* this function signature is tied to the system's libc.h */
 void*
+#ifdef _WIN64
+mallocz(size_t size, int clr)
+#else
 mallocz(ulong size, int clr)
+#endif
 {
 	void *v;
 
@@ -676,7 +684,11 @@ kfree(void *v)
 
 /* this function signature is tied to the system's libc.h */
 void*
+#ifdef _WIN64
+krealloc(void *v, size_t size)
+#else
 krealloc(void *v, ulong size)
+#endif
 {
 	void *nv;
 
@@ -738,7 +750,11 @@ getrealloctag(void *v)
 	return b->reallocpc;
 }
 
+#ifdef _WIN64
+usize
+#else
 ulong
+#endif
 msize(void *v)
 {
 	if(v == nil)
@@ -748,7 +764,11 @@ msize(void *v)
 
 /* this function signature is tied to the system's libc.h */
 void*
+#ifdef _WIN64
+kcalloc(size_t n, size_t szelem)
+#else
 kcalloc(ulong n, ulong szelem)
+#endif
 {
 	return malloc(n*szelem);
 }

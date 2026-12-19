@@ -57,12 +57,20 @@ char	*argv0 = "inferno";
 static	ulong	*data;
 
 extern	DWORD	PlatformId;
+#ifdef NT_AMD64
+extern	char	gkscanid[];
+#else
 char*	gkscanid = "emu_win32vk";
+#endif
 
 int WINAPI
 WinMain(HINSTANCE winst, HINSTANCE wprevinst, LPSTR cmdline, int wcmdshow)
 {
 	inst = winst;
+#ifdef NT_AMD64
+	strncpy(gkscanid, "emu_win32vk", 31);
+	gkscanid[31] = '\0';
+#endif
 	previnst = wprevinst;
 	cmdshow = wcmdshow;
 
@@ -248,7 +256,7 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 	}
 	i = RealizePalette(screen);
 	GdiFlush();
-	bits = CreateDIBSection(screen, bmi, DIB_RGB_COLORS, &data, nil, 0);
+	bits = CreateDIBSection(screen, bmi, DIB_RGB_COLORS, (void**)&data, nil, 0);
 	if(bits == nil){
 		fprint(2, "CreateDIBSection failed\n");
 		return nil;
@@ -256,7 +264,11 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 
 	SelectObject(screen, bits);
 	GdiFlush();
+#ifdef NT_AMD64
+	CreateThread(0, 0, winproc, nil, 0, &h);
+#else
 	CreateThread(0, 16384, winproc, nil, 0, &h);
+#endif
 	attached = 1;
 
     Return:
@@ -322,7 +334,7 @@ WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		SetCursor(dcurs);
 		break;
 	case WM_MOUSEWHEEL:
-		if((int)wparam>0)
+		if((short)HIWORD(wparam) > 0)
 			b = 8;
 		else
 			b = 16;
@@ -643,7 +655,7 @@ drawcursor(Drawcursor* c)
 		oh = hcursor;
 		hcursor = NULL;
 		if(oh != NULL) {
-			SendMessage(window, WM_SETCURSOR, (int)window, 0);
+			SendMessage(window, WM_SETCURSOR, (WPARAM)window, 0);
 			DestroyCursor(oh);
 		}
 		return;
@@ -687,7 +699,7 @@ drawcursor(Drawcursor* c)
 	if(nh != NULL) {
 		oh = hcursor;
 		hcursor = nh;
-		SendMessage(window, WM_SETCURSOR, (int)window, 0);
+		SendMessage(window, WM_SETCURSOR, (WPARAM)window, 0);
 		if(oh != NULL)
 			DestroyCursor(oh);
 	}else{

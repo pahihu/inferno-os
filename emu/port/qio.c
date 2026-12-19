@@ -405,7 +405,11 @@ Block*
 iallocb(int size)
 {
 	Block *b;
+#ifdef _WIN64
+	uintptr addr;
+#else
 	ulong addr;
+#endif
 
 	b = kmalloc(sizeof(Block)+size);
 	if(b == 0)
