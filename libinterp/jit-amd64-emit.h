@@ -2,11 +2,14 @@
  * Microsoft x64 leaf-block encoder.
  * RCX = Dis frame, RDX = module data. RAX, R8, R9, R10 and R11
  * are volatile scratch; no calls, stack use or nonvolatile registers.
- * Keep both argument registers live across every linear instruction.
+ * R9 is the fourth ABI argument, a pointer to R.PC. Linear instructions
+ * preserve it so each direct SSE2 operation can publish its precise Dis PC
+ * before executing. Guarded standalone instructions may use R9 as scratch.
+ * Keep both frame/module argument registers live across each instruction.
  */
-enum { JitMaxBytes = 96, JitBlockMax = 16 };
+enum { JitMaxBytes = 256, JitBlockMax = 16 };
 enum { JitLinear, JitBranch, JitGuard, JitSingle };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32 };
 typedef struct JitEmit JitEmit;
 struct JitEmit {
 	uchar w[JitMaxBytes];
@@ -14,7 +17,7 @@ struct JitEmit {
 	uint fp, mp;
 };
 
-enum { Jax = 0, Jcx = 1, Jdx = 2, J8 = 8, J9 = 9, J11 = 11 };
+enum { Jax = 0, Jcx = 1, Jdx = 2, J8 = 8, J9 = 9, J10 = 10, J11 = 11 };
 
 static void
 jb(JitEmit *e, uint b)
@@ -41,6 +44,22 @@ jreg(JitEmit *e, int op, int dst, int src)
 	jb(e, 0xc0 | ((src&7)<<3) | (dst&7));
 }
 
+/* Base registers used here never need a SIB byte. */
+static void
+jrawmem(JitEmit *e, int base, intptr off, int size, int reg, int store)
+{
+	if(store && size == 2)
+		jb(e, 0x66);
+	jb(e, (size == 8 ? 0x48 : 0x40) | ((reg>>3)<<2) | (base>>3));
+	if(!store && size <= 2){
+		jb(e, 0x0f);
+		jb(e, size == 1 ? 0xb6 : 0xb7);
+	}else
+		jb(e, store ? (size == 1 ? 0x88 : 0x89) : 0x8b);
+	jb(e, 0x80 | ((reg&7)<<3) | (base&7));
+	jimm(e, off, 4);
+}
+
 static int
 jitmem(JitEmit *e, int mode, intptr off, int size, int reg, int store)
 {
@@ -60,16 +79,55 @@ jitmem(JitEmit *e, int mode, intptr off, int size, int reg, int store)
 		base = Jdx;
 		if(e->mp < end) e->mp = end;
 	}
-	if(store && size == 2)
-		jb(e, 0x66);
-	jb(e, (size == 8 ? 0x48 : 0x40) | ((reg>>3)<<2));
-	if(!store && size <= 2){
-		jb(e, 0x0f);
-		jb(e, size == 1 ? 0xb6 : 0xb7);
-	}else
-		jb(e, store ? (size == 1 ? 0x88 : 0x89) : 0x8b);
-	jb(e, 0x80 | ((reg&7)<<3) | base);
-	jimm(e, off, 4);
+	jrawmem(e, base, off, size, reg, store);
+	return 1;
+}
+
+/* Jcc skips the failure return. No guard can write a Dis destination. */
+static void
+jitguard(JitEmit *e, int cc)
+{
+	jb(e, 0x70|cc); jb(e, 3);
+	jb(e, 0x31); jb(e, 0xc0); jb(e, 0xc3); /* xor eax,eax; ret */
+}
+
+static void
+jitvalidptr(JitEmit *e, int reg)
+{
+	jreg(e, 0x85, reg, reg);
+	jitguard(e, 5); /* not host null */
+	jb(e, 0x48 | (reg>>3)); jb(e, 0x83);
+	jb(e, 0xf8 | (reg&7)); jb(e, 0xff);
+	jitguard(e, 5); /* not Dis H (-1) */
+}
+
+/* DIND in dec.c loads an interior pointer, then adds a ushort offset.
+ * Its provenance remains the verified Dis program's responsibility: the
+ * pointer need not point at a heap header (array indexes, slice interiors,
+ * VAR/return slots). Bound the direct pointer slot and guard nil/wrap before
+ * accessing it. Never inspect a guessed heap header or write a managed ref.
+ */
+static int
+jitaddress(JitEmit *e, int mode, Adr *a, int size, int reg)
+{
+	if(mode != (AFP|AIND) && mode != (AMP|AIND))
+		return 0;
+	if(!jitmem(e, mode & ~AIND, a->i.f, sizeof(uintptr), reg, 0))
+		return 0;
+	jitvalidptr(e, reg);
+	if(a->i.s){
+		jb(e, 0x48 | (reg>>3)); jb(e, 0x81);
+		jb(e, 0xc0 | (reg&7)); jimm(e, a->i.s, 4);
+		jitguard(e, 3); /* no address carry */
+	}
+	/* Byte range must not wrap even when the second offset is zero. */
+	if(size > 1){
+		jb(e, 0x48 | (reg>>3)); jb(e, 0x83);
+		jb(e, 0xf8 | (reg&7)); jb(e, -(size-1));
+		jitguard(e, 2);
+	}
+	e->kind = JitGuard;
+	e->features |= JitIndirect;
 	return 1;
 }
 
@@ -90,6 +148,17 @@ jitload(JitEmit *e, int mode, intptr off, int size, int reg)
 }
 
 static int
+jitloadarg(JitEmit *e, int mode, Adr *a, int size, int reg)
+{
+	if(!(mode & AIND))
+		return jitload(e, mode, a->imm, size, reg);
+	if(!jitaddress(e, mode, a, size, J9))
+		return 0;
+	jrawmem(e, J9, 0, size, reg, 0);
+	return 1;
+}
+
+static int
 jitmiddle(Inst *i, JitEmit *e, int size, int branch)
 {
 	int mode;
@@ -97,7 +166,7 @@ jitmiddle(Inst *i, JitEmit *e, int size, int branch)
 	switch(i->add & ARM){
 	case AXNON:
 		if(branch) return 0;
-		mode = UDST(i->add); off = i->d.imm; break;
+		return jitloadarg(e, UDST(i->add), &i->d, size, Jax);
 	case AXIMM: mode = AIMM; off = (short)i->reg; break;
 	case AXINF: mode = AFP; off = i->reg; break;
 	case AXINM: mode = AMP; off = i->reg; break;
@@ -112,13 +181,27 @@ jittrue(JitEmit *e)
 	jb(e, 0xb8); jimm(e, 1, 4); /* mov eax,1 */
 }
 
+/* Update R.PC without changing the operand registers or touching the
+ * stack. This is emitted in each direct FP instruction, including branches.
+ * Entry into any suffix of a block receives the same R.PC pointer.
+ */
+static void
+jitfpc(JitEmit *e, Inst *i)
+{
+	jb(e, 0x49); jb(e, 0xbb); jimm(e, (uintptr)(i+1), 8);
+	jrawmem(e, J9, 0, sizeof(Inst*), J11, 1);
+}
+
+static void jmovx(JitEmit*, int, int, int);
+
 static int
 jitbranch(Inst *i, JitEmit *e)
 {
-	int size, cc;
-	if(UDST(i->add) != AIMM)
+	int size, cc, real, swap;
+	if(UDST(i->add) != AIMM || (USRC(i->add) & AIND))
 		return 0;
 	size = 8;
+	real = swap = 0;
 	switch(i->op){
 	case IJMP: jittrue(e); goto done;
 	case IBEQB: size = 1; /* fall through */
@@ -133,40 +216,154 @@ jitbranch(Inst *i, JitEmit *e)
 	case IBLEW: case IBLEL: cc = 14; break;
 	case IBGTW: case IBGTL: cc = 15; break;
 	case IBGEW: case IBGEL: cc = 13; break;
+	case IBEQF: real = 1; cc = 4; break;
+	case IBNEF: real = 1; cc = 5; break;
+	case IBLTF: real = swap = 1; cc = 7; break;
+	case IBLEF: real = swap = 1; cc = 3; break;
+	case IBGTF: real = 1; cc = 7; break;
+	case IBGEF: real = 1; cc = 3; break;
 	default: return 0;
 	}
 	if(!jitload(e, USRC(i->add), i->s.imm, size, J8) ||
 	   !jitmiddle(i, e, size, 1))
 		return 0;
-	jreg(e, 0x39, J8, Jax); /* cmp source, middle */
+	if(real){
+		jitfpc(e, i);
+		jmovx(e, 0, J8, 1);
+		jmovx(e, 1, Jax, 1);
+		jb(e, 0x66); jb(e, 0x0f);
+		/* Equality uses UCOMISD; ordered relations use COMISD like C.
+		 * Swapping operands allows below/less tests to reject unordered. */
+		jb(e, cc == 4 || cc == 5 ? 0x2e : 0x2f);
+		jb(e, swap ? 0xc8 : 0xc1);
+		e->features |= JitReals;
+	}else
+		jreg(e, 0x39, J8, Jax); /* cmp source, middle */
 	jb(e, 0x0f); jb(e, 0x90|cc); jb(e, 0xc0); /* setcc al */
+	if(real && (cc == 4 || cc == 5)){
+		jb(e, 0x41); jb(e, 0x0f); jb(e, cc == 4 ? 0x9b : 0x9a); jb(e, 0xc0);
+		jb(e, 0x44); jb(e, cc == 4 ? 0x20 : 0x08); jb(e, 0xc0);
+	}
 	jb(e, 0x0f); jb(e, 0xb6); jb(e, 0xc0); /* movzx eax,al */
 done:
 	e->kind = JitBranch;
-	e->features = JitBranches;
+	e->features |= JitBranches;
 	return e->n;
 }
 
-/* Jcc skips the failure return. No guard can write a Dis destination. */
+/* Register bit moves between volatile GPRs and XMM0/XMM1. */
 static void
-jitguard(JitEmit *e, int cc)
+jmovx(JitEmit *e, int xmm, int gpr, int to_xmm)
 {
-	jb(e, 0x70|cc); jb(e, 3);
-	jb(e, 0x31); jb(e, 0xc0); jb(e, 0xc3); /* xor eax,eax; ret */
+	jb(e, 0x66); jb(e, 0x48 | (gpr>>3));
+	jb(e, 0x0f); jb(e, to_xmm ? 0x6e : 0x7e);
+	jb(e, 0xc0 | (xmm<<3) | (gpr&7));
+}
+
+static void
+jitreal(JitEmit *e, Inst *i)
+{
+	int op = i->op;
+	/* Indirect operands have already been checked and their standalone
+	 * entry has R.PC set by the runtime. Only direct blocks keep R9 live. */
+	if(e->kind != JitGuard)
+		jitfpc(e, i);
+	switch(op){
+	case INEGF:
+		/* IEEE sign flip, including signed zero and NaN payloads. */
+		jb(e, 0x49); jb(e, 0xb8); jimm(e, (uintptr)1<<63, 8);
+		jreg(e, 0x31, Jax, J8);
+		break;
+	case ICVTWF: case ICVTLF:
+		jb(e, 0xf2); jb(e, 0x48); jb(e, 0x0f); jb(e, 0x2a); jb(e, 0xc0);
+		jmovx(e, 0, Jax, 0);
+		break;
+	case ICVTRF: case ICVTFR:
+		jmovx(e, 0, Jax, 1);
+		jb(e, op == ICVTRF ? 0xf3 : 0xf2);
+		jb(e, 0x0f); jb(e, 0x5a); jb(e, 0xc0);
+		jmovx(e, 0, Jax, 0);
+		break;
+	default:
+		jmovx(e, 0, Jax, 1);
+		jmovx(e, 1, J8, 1);
+		jb(e, 0xf2); jb(e, 0x0f);
+		jb(e, op == IADDF ? 0x58 : op == ISUBF ? 0x5c :
+		      op == IMULF ? 0x59 : 0x5e);
+		jb(e, 0xc1);
+		jmovx(e, 0, Jax, 0);
+		break;
+	}
+	e->features |= JitReals;
+}
+
+/* All array indexing opcodes take the index in d and store the raw interior
+ * pointer in m. Use actual hosted structure offsets and WORD widths. */
+static int
+jitarray(Inst *i, JitEmit *e)
+{
+	int mode, size;
+
+	switch(i->op){
+	case IINDX: size = 0; break;
+	case IINDB: size = sizeof(BYTE); break;
+	case IINDW: size = sizeof(WORD); break;
+	case IINDF: size = sizeof(REAL); break;
+	case IINDL: size = sizeof(LONG); break;
+	default: return 0;
+	}
+	switch(i->add & ARM){
+	case AXINF: mode = AFP; break;
+	case AXINM: mode = AMP; break;
+	default: return 0;
+	}
+	if(!jitloadarg(e, USRC(i->add), &i->s, 8, J8) ||
+	   !jitloadarg(e, UDST(i->add), &i->d, 8, Jax))
+		return 0;
+	jitvalidptr(e, J8);
+	/* Unsigned compare catches negative as well as too-large indexes. */
+	jb(e, 0x49); jb(e, 0x3b); jb(e, 0x80);
+	jimm(e, offsetof(Array, len), 4);
+	jitguard(e, 2);
+	if(size == 0){
+		jrawmem(e, J8, offsetof(Array, t), 8, J9, 0);
+		jitvalidptr(e, J9);
+		jrawmem(e, J9, offsetof(Type, size), 8, J9, 0);
+		jreg(e, 0x85, J9, J9);
+		jitguard(e, 15); /* positive element size */
+		jb(e, 0x49); jb(e, 0x0f); jb(e, 0xaf); jb(e, 0xc1); /* imul rax,r9 */
+		jitguard(e, 1); /* no signed overflow */
+	}else if(size != 1){
+		jb(e, 0x48); jb(e, 0x6b); jb(e, 0xc0); jb(e, size);
+		jitguard(e, 1);
+	}
+	jrawmem(e, J8, offsetof(Array, data), 8, J9, 0);
+	jitvalidptr(e, J9);
+	jreg(e, 0x01, Jax, J9);
+	jitguard(e, 3);
+	if(!jitmem(e, mode, i->reg, 8, Jax, 1))
+		return 0;
+	e->kind = JitGuard;
+	e->features |= JitArrays;
+	jittrue(e);
+	return e->n;
 }
 
 static int
 jitemit(Inst *i, JitEmit *e)
 {
-	int sz, dsz, msz, binary, shift, divide, rem, op;
+	int sz, dsz, msz, binary, shift, divide, rem, op, real, indirect;
 
 	memset(e, 0, sizeof(*e));
 	if(jitbranch(i, e))
 		return e->n;
 	memset(e, 0, sizeof(*e));
+	if(jitarray(i, e))
+		return e->n;
+	memset(e, 0, sizeof(*e));
 	sz = dsz = 8;
 	binary = 1;
-	shift = divide = rem = op = 0;
+	shift = divide = rem = op = real = 0;
 	switch(i->op){
 	case IMOVB: sz = dsz = 1; /* fall through */
 	case IMOVW: case IMOVL: case IMOVF:
@@ -196,20 +393,31 @@ jitemit(Inst *i, JitEmit *e)
 	case IDIVB: sz = dsz = 1; divide = 1; break;
 	case IMODW: case IMODL: rem = 1; /* fall through */
 	case IDIVW: case IDIVL: divide = 1; break;
-	/* Real arithmetic and conversions use the interpreter's FP environment.
-	 * Raw real moves are safe. Indirect/pointer/GC operations are also Dis. */
+	case IADDF: case ISUBF: case IMULF: case IDIVF: real = 1; break;
+	case INEGF: case ICVTWF: case ICVTLF: real = 1; binary = 0; break;
+	case ICVTRF: sz = 4; real = 1; binary = 0; break;
+	case ICVTFR: dsz = 4; real = 1; binary = 0; break;
+	/* Real-to-integer rounds half away from zero in Dis; defer it.
+	 * Managed pointer operations and other complex instructions stay Dis. */
 	default: return 0;
 	}
 	msz = shift ? dsz : sz;
-	if(!jitload(e, USRC(i->add), i->s.imm, sz, binary ? J8 : Jax))
+	if(!jitloadarg(e, USRC(i->add), &i->s, sz, binary ? J8 : Jax))
 		return 0;
 	if(binary && !jitmiddle(i, e, msz, 0))
 		return 0;
-	if(i->op == ICVTSW){
+	/* Resolve an indirect destination before any FP operation so fallback
+	 * cannot alter FP flags or replay a fault. J10 survives division/shift. */
+	indirect = UDST(i->add) & AIND;
+	if(indirect && !jitaddress(e, UDST(i->add), &i->d, dsz, J10))
+		return 0;
+	if(real)
+		jitreal(e, i);
+	else if(i->op == ICVTSW){
 		jb(e, 0x48); jb(e, 0x0f); jb(e, 0xbf); jb(e, 0xc0); /* movsx rax,ax */
 	}else if(shift){
 		e->kind = JitGuard;
-		e->features = JitShifts;
+		e->features |= JitShifts;
 		jb(e, 0x49); jb(e, 0x83); jb(e, 0xf8); jb(e, dsz == 1 ? 32 : 64);
 		jitguard(e, 2); /* unsigned count < width */
 		jreg(e, 0x89, J11, Jcx);
@@ -218,7 +426,7 @@ jitemit(Inst *i, JitEmit *e)
 		jreg(e, 0x89, Jcx, J11);
 	}else if(divide){
 		e->kind = JitGuard;
-		e->features = JitDivides;
+		e->features |= JitDivides;
 		jreg(e, 0x85, J8, J8);
 		jitguard(e, 5); /* nonzero */
 		if(sz == 8){
@@ -238,7 +446,9 @@ jitemit(Inst *i, JitEmit *e)
 		jb(e, 0x49); jb(e, 0x0f); jb(e, 0xaf); jb(e, 0xc0); /* imul rax,r8 */
 	}else if(op)
 		jreg(e, op, Jax, J8);
-	if(!jitmem(e, UDST(i->add), i->d.imm, dsz, Jax, 1))
+	if(indirect)
+		jrawmem(e, J10, 0, dsz, Jax, 1);
+	else if(!jitmem(e, UDST(i->add), i->d.imm, dsz, Jax, 1))
 		return 0;
 	if(e->kind == JitGuard)
 		jittrue(e);

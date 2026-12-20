@@ -119,11 +119,11 @@ jitarch=
 features=
 case "$platform" in
     MacOSX/arm64|Linux/arm64) jitarch=ARM64; features="branch shift division real";;
-    Nt/amd64) jitarch=AMD64; features="branch shift division";;
+    Nt/amd64) jitarch=AMD64; features="branch shift division real";;
     Linux/amd64)
         # Verification build: Microsoft x64 ABI with the POSIX code arena.
         if [ "${INFERNO_TEST_WIN_AMD64_JIT:-0}" = 1 ]; then
-            jitarch=AMD64; features="branch shift division"
+            jitarch=AMD64; features="branch shift division real"
         fi;;
 esac
 if [ -n "$jitarch" ]; then
@@ -143,6 +143,23 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' "$out" | grep -Fx "$jitarch JIT: Arm64JitProbe native $kind executed"
     done
     printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+    if [ "$jitarch" = AMD64 ]; then
+        "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-array-probe.dis" tests/hosted64/jit-array-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-array-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-ARRAY PASS"
+        out=$("$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-array-probe.dis </dev/null)
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitArrayProbe native array index executed'
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitArrayProbe native indirect executed'
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ARRAY PASS'
+    fi
+    if [ "$platform" = Nt/amd64 ]; then
+        "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-win-fp-env.dis" tests/hosted64/jit-win-fp-env.b
+        for mode in 0 1; do
+            out=$("$emu" -r "$ROOT" -c"$mode" -d /tmp/hosted64-jit-win-fp-env.dis </dev/null)
+            test "$out" = "HOSTED64-WIN-FP-ENV PASS"
+            printf '%s\n' "$out (-c$mode)"
+        done
+    fi
     "$bin/limbo" -I "$ROOT/module" -c -o "$ROOT/tmp/hosted64-jit-required.dis" tests/hosted64/jit-probe.b
     out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-required.dis </dev/null)
     test "$out" = "HOSTED64-ARM64-JIT PASS"

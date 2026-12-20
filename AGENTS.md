@@ -33,7 +33,12 @@
 - Windows x64 uses the hybrid AMD64 JIT, opt-in with -c1. The native
   Microsoft ABI leaf blocks must not call C, touch the host stack or use
   nonvolatile registers. Reserve separate pages using VirtualAlloc, publish
-  RW to RX and flush the instruction cache. Keep unsupported/FP operations
+  RW to RX and flush the instruction cache. Use SSE2 with the current
+  MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must
+  publish the exact post-instruction Dis PC before each FP operation;
+  guarded operations remain standalone. Resolve guarded indirect
+  destinations before FP side effects; never infer a heap header from an
+  interior pointer. Keep managed pointer stores and unsupported operations
   in Dis. Require native execution evidence on Windows and use the Linux
   Microsoft-ABI encoder regression for local verification. Test physical
   toolbar/menu input in both modes after building, in addition to the

@@ -248,9 +248,10 @@ for the raw measurements and tested revision.
 * Windows x64: opt-in native AMD64 hybrid JIT with `-c1`; `-c0`
   (default) remains interpreted. This is a Microsoft-x64-ABI leaf-block
   backend, not the Linux full-module translator. It retains Dis PCs,
-  executes direct integer/byte/big arithmetic, branches, shifts and
-  guarded division natively, and interprets FP, indirect operations,
-  calls and GC. Code pages transition from RW to RX using VirtualAlloc
+  executes integer/byte/big arithmetic, branches, shifts, guarded division,
+  SSE2 real arithmetic/comparisons/conversions, guarded array indexing and
+  indirect scalar accesses. Real-to-integer conversions, managed pointer
+  stores, calls and GC remain interpreted. Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.
 * The original FreeType builtin is not enabled by this hosted configuration;

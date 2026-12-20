@@ -216,74 +216,44 @@ OP(iexpf)
 		r = 1/r;
 	F(d) = r;
 }
+/* Bounds failures must be Dis exceptions, including nil arrays. */
+static Array*
+indexarray(uintptr i)
+{
+	Array *a = A(s);
+	if(a == H || a == nil || i >= (uintptr)a->len)
+		error(exBounds);
+	return a;
+}
+
 OP(indx)
 {
-	uintptr i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	DBG("indx a %p a->len %zd i %zd\n", a, a->len, i);
-	if(a == H || i >= a->len){
-	print("indx a %p a->len %zd i %zd\n", a, a->len, i);
-		error(exBounds);
-	}
+	uintptr i = W(d);
+	Array *a = indexarray(i);
 	P(m) = (WORD*)(a->data+i*a->t->size);
 }
 OP(indw)
 {
-	uintptr i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	DBG("indw a %p a->len %zd i %zd\n", a, a->len, i);
-	if(a == H || i >= a->len){
-	print("indw a %p a->len %zd i %zd\n", a, a->len, i);
-		error(exBounds);
-	}
+	uintptr i = W(d);
+	Array *a = indexarray(i);
 	P(m) = (WORD*)(a->data+i*sizeof(WORD));
 }
 OP(indf)
 {
-	uintptr i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	DBG("indf a %p a->len %zd i %zd\n", a, a->len, i);
-	if(a == H || i >= a->len){
-	print("indf a %p a->len %zd i %zd\n", a, a->len, i);
-		error(exBounds);
-	}
+	uintptr i = W(d);
+	Array *a = indexarray(i);
 	P(m) = (WORD*)(a->data+i*sizeof(REAL));
 }
 OP(indl)
 {
-	uintptr i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	DBG("indl a %p a->len %zd i %zd\n", a, a->len, i);
-	if(a == H || i >= a->len){
-	print("indl a %p a->len %zd i %zd\n", a, a->len, i);
-		error(exBounds);
-	}
+	uintptr i = W(d);
+	Array *a = indexarray(i);
 	P(m) = (WORD*)(a->data+i*sizeof(LONG));
 }
 OP(indb)
 {
-	uintptr i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	DBG("indb a %p a->len %zd a->data 0x%p i %zd\n", a, a->len, a->data, i);
-	if(a == H || i >= a->len){
-	print("indb a %p a->len %zd a->data 0x%p i %zd\n", a, a->len, a->data, i);
-		error(exBounds);
-	}
+	uintptr i = W(d);
+	Array *a = indexarray(i);
 	P(m) = (WORD*)(a->data+i*sizeof(BYTE));
 }
 OP(movp)

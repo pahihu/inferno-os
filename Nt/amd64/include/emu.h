@@ -8,6 +8,7 @@ typedef	struct	FPU	FPU;
 struct FPU
 {
 	uchar	env[28];
+	u32	mxcsr;	/* SSE2 control/status follows the Dis process */
 };
 
 extern	void	sleep(int);

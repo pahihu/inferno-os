@@ -1,8 +1,11 @@
 /* Execute the Win64 encoder with the Microsoft ABI, even on Linux AMD64.
  * On Windows also exercise the production executable-memory implementation. */
 #include <stdio.h>
+#include <math.h>
+#include <xmmintrin.h>
 #ifndef _WIN64
 #include <sys/mman.h>
+#include <signal.h>
 #endif
 #include "lib9.h"
 #include "isa.h"
@@ -13,7 +16,8 @@
 #include "jit-winmem.h"
 #endif
 
-typedef uintptr (__attribute__((ms_abi)) *Fn)(uchar*, uchar*);
+typedef uintptr (__attribute__((ms_abi)) *Fn)(uchar*, uchar*, void*, Inst**);
+static Inst *faultpc;
 static uintptr frame[32], data[32];
 static uchar *code;
 static usize pagesize;
@@ -61,12 +65,230 @@ run(Inst *inst, int n)
 	}
 #endif
 	{
-		uintptr r = ((Fn)code)((uchar*)frame, (uchar*)data);
+		uintptr r = ((Fn)code)((uchar*)frame, (uchar*)data, nil, &faultpc);
 #ifdef _WIN64
 		check(winjitdecommit(code, pagesize), "decommit");
 #endif
 		return r;
 	}
+}
+
+static uintptr
+bits(double d)
+{
+	uintptr u;
+	memmove(&u, &d, sizeof u);
+	return u;
+}
+
+static void
+realtests(void)
+{
+	Inst i;
+	JitEmit e;
+	uint saved = _mm_getcsr();
+	uint br[] = { IBEQF, IBNEF, IBLTF, IBLEF, IBGTF, IBGEF };
+	int expected[] = {0, 1, 0, 0, 0, 0};
+	int k;
+
+	/* Mask traps for the stand-alone ABI test; the VM uses its active MXCSR. */
+	_mm_setcsr((saved | 0x1f80) & ~0x603f);
+	memset(&i, 0, sizeof i);
+	i.add = SRC(AMP)|DST(AFP)|AXINF;
+	i.s.ind = 16;
+	i.d.ind = 64;
+	i.reg = 72;
+	data[2] = bits(2.0);
+	frame[9] = bits(3.0);
+	i.op = IADDF;
+	check(jitemit(&i, &e) && e.kind == JitLinear, "direct FP arithmetic can join a block");
+	run(&i, 1);
+	check(frame[8] == bits(5.0) && faultpc == &i+1, "real addition and precise PC");
+	i.op = ISUBF;
+	run(&i, 1);
+	check(frame[8] == bits(1.0), "real subtraction order");
+	i.op = IMULF;
+	run(&i, 1);
+	check(frame[8] == bits(6.0), "real multiplication");
+	i.op = IDIVF;
+	run(&i, 1);
+	check(frame[8] == bits(1.5), "real division order");
+	i.op = INEGF;
+	data[2] = bits(0.0);
+	run(&i, 1);
+	check(frame[8] == bits(-0.0), "negative zero");
+	i.op = ICVTWF;
+	data[2] = (uintptr)-29;
+	run(&i, 1);
+	check(frame[8] == bits(-29.0), "signed int to real");
+	i.op = ICVTLF;
+	data[2] = 1ULL<<40;
+	run(&i, 1);
+	check(frame[8] == bits(1099511627776.0), "big to real");
+	i.op = ICVTRF;
+	data[2] = 0x3fc00000U; /* float 1.5 */
+	run(&i, 1);
+	check(frame[8] == bits(1.5), "float to double");
+	i.op = ICVTFR;
+	data[2] = bits(1.5);
+	frame[8] = 0xabababab00000000ULL;
+	run(&i, 1);
+	check(frame[8] == 0xabababab3fc00000ULL, "double to float, preserve adjacent bytes");
+	i.op = IDIVF;
+	data[2] = bits(0.0);
+	run(&i, 1);
+	check(frame[8] == bits(INFINITY) && (_mm_getcsr() & 4), "masked division status");
+
+	{
+		Inst pair[2];
+		pair[0] = i;
+		pair[0].op = IADDF;
+		pair[1] = pair[0];
+		pair[1].op = IMULF;
+		pair[1].reg = 64;
+		data[2] = bits(2.0);
+		frame[9] = bits(3.0);
+		run(pair, 2);
+		check(frame[8] == bits(10.0) && faultpc == pair+2, "FP block checkpoint at second instruction");
+	}
+
+	i.add = SRC(AMP)|DST(AIMM)|AXINF;
+	data[2] = bits(NAN);
+	frame[9] = bits(2.0);
+	for(k=0; k<nelem(br); k++){
+		i.op = br[k];
+		check(run(&i, 1) == expected[k], "unordered real comparison");
+	}
+	data[2] = bits(1.0);
+	i.op = IBLTF;
+	check(run(&i, 1) == 1, "ordered real less");
+	i.op = IBGTF;
+	check(run(&i, 1) == 0, "ordered real greater");
+	data[2] = bits(2.0);
+	i.op = IBEQF;
+	check(run(&i, 1) == 1, "real equality");
+	_mm_setcsr(saved);
+}
+
+#ifndef _WIN64
+/* Exercise a real hardware exception in the middle of a native block. The
+ * Windows VM uses its own exception filter; Linux tests the precise PC and
+ * the no-replay property using the same emitted Microsoft-ABI instructions. */
+static sigjmp_buf fpjump;
+static void
+fptrap(int sig)
+{
+	USED(sig);
+	siglongjmp(fpjump, 1);
+}
+
+static void
+realtraptest(void)
+{
+	struct sigaction act, old;
+	static Inst i[2];
+	uint csr = _mm_getcsr();
+
+	memset(&act, 0, sizeof act);
+	act.sa_handler = fptrap;
+	sigemptyset(&act.sa_mask);
+	if(sigaction(SIGFPE, &act, &old) != 0){
+		check(0, "install FP trap handler");
+		return;
+	}
+	memset(i, 0, sizeof i);
+	i[0].op = IADDF;
+	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[0].s.ind = 16;
+	i[0].d.ind = 64;
+	i[0].reg = 80;
+	i[1] = i[0];
+	i[1].op = IDIVF;
+	i[1].s.ind = 24;
+	i[1].d.ind = 72;
+	i[1].reg = 64;
+	data[2] = bits(2.0);
+	data[3] = bits(0.0);
+	frame[8] = bits(1.0);
+	frame[9] = bits(99.0);
+	frame[10] = bits(3.0);
+	if(sigsetjmp(fpjump, 1) == 0){
+		_mm_setcsr(((csr | 0x1f80) & ~0x3fU) & ~(1U<<9));
+		run(i, 2);
+		_mm_setcsr(csr);
+		check(0, "unmasked SSE divide did not trap");
+	}else{
+		_mm_setcsr(csr);
+		check(faultpc == i+2 && frame[8] == bits(5.0) &&
+		      frame[9] == bits(99.0), "precise FP fault PC and no partial store");
+	}
+	sigaction(SIGFPE, &old, nil);
+}
+#endif
+
+static void
+arraytests(void)
+{
+	Inst i;
+	JitEmit e;
+	Array a;
+	Type t;
+	uintptr values[8];
+
+	memset(&i, 0, sizeof i);
+	memset(&a, 0, sizeof a);
+	memset(&t, 0, sizeof t);
+	a.len = 4;
+	a.data = (uchar*)values;
+	a.t = &t;
+	t.size = 2*sizeof(uintptr);
+	data[2] = (uintptr)&a;
+	i.op = IINDX;
+	i.add = SRC(AMP)|DST(AFP)|AXINF;
+	i.s.ind = 16;
+	i.d.ind = 72; /* index input */
+	i.reg = 64;   /* pointer output */
+	frame[9] = 2;
+	check(run(&i, 1) == 1 && frame[8] == (uintptr)&values[4], "generic element stride");
+	i.op = IINDL;
+	check(run(&i, 1) == 1 && frame[8] == (uintptr)&values[2], "big array index");
+	i.op = IINDW;
+	check(run(&i, 1) == 1 && frame[8] == (uintptr)&values[2], "word array index");
+	i.op = IINDF;
+	check(run(&i, 1) == 1 && frame[8] == (uintptr)&values[2], "real array index");
+	i.op = IINDB;
+	check(run(&i, 1) == 1 && frame[8] == (uintptr)((uchar*)values+2), "byte array index");
+	frame[9] = 4;
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)((uchar*)values+2), "upper bound guard");
+	frame[9] = (uintptr)-1;
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)((uchar*)values+2), "negative index guard");
+	data[2] = (uintptr)H;
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)((uchar*)values+2), "nil array guard");
+
+	/* The VM uses raw interior pointers for array and ADT field addressing. */
+	memset(&i, 0, sizeof i);
+	i.op = IADDW;
+	i.add = SRC(AIND|AMP)|DST(AIND|AFP)|AXNON;
+	i.s.i.f = 16; i.s.i.s = 8;
+	i.d.i.f = 64; i.d.i.s = 16;
+	data[2] = (uintptr)values;
+	frame[8] = (uintptr)values;
+	values[1] = 12;
+	values[2] = 30;
+	check(jitemit(&i, &e) && e.kind == JitGuard, "indirect operations standalone");
+	check(run(&i, 1) == 1 && values[2] == 42, "indirect read/modify/write");
+	data[2] = (uintptr)H;
+	check(run(&i, 1) == 0 && values[2] == 42, "nil source guard");
+	data[2] = (uintptr)values;
+	frame[8] = 0;
+	check(run(&i, 1) == 0 && values[2] == 42, "null destination guard");
+	frame[8] = (uintptr)values;
+	i.op = IADDF;
+	values[1] = bits(2.0);
+	values[2] = bits(3.0);
+	check(run(&i, 1) == 1 && values[2] == bits(5.0), "indirect real arithmetic");
+	i.op = IMOVP;
+	check(!jitemit(&i, &e), "GC-managed pointer store remains Dis");
 }
 
 int
@@ -159,8 +381,11 @@ main(void)
 	check(run(i, 1) == 1, "unsigned branch");
 	i[0].op = IJMP;
 	check(run(i, 1) == 1, "unconditional branch");
-	i[0].op = IADDF;
-	check(!jitemit(i, &e), "floating-point boundary");
+	realtests();
+#ifndef _WIN64
+	realtraptest();
+#endif
+	arraytests();
 	i[0].op = IFRAME;
 	check(!jitemit(i, &e), "frame allocation boundary");
 	i[0].op = IMOVW;

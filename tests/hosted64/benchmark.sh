@@ -7,13 +7,20 @@ case "$(uname -s)/$(uname -m)" in
 Linux/x86_64) platform=Linux/amd64;;
 Linux/aarch64) platform=Linux/arm64;;
 Darwin/arm64) platform=MacOSX/arm64;;
-*) echo "benchmark supports hosted Linux AMD64/ARM64 and Apple Silicon" >&2; exit 1;;
+MINGW*_NT-*/x86_64|MSYS_NT-*/x86_64) platform=Nt/amd64;;
+*) echo "benchmark supports hosted Linux AMD64/ARM64, Windows AMD64 and Apple Silicon" >&2; exit 1;;
 esac
 reps=${1:-5}
 case "$reps" in 3|5|7|9) ;; *) echo "usage: $0 [3|5|7|9]" >&2; exit 1;; esac
+exe=
+if [ "$platform" = Nt/amd64 ]; then
+    ROOT=$(cygpath -m "$ROOT")
+    exe=.exe
+    export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+fi
 bin="$ROOT/$platform/bin"
-emu="$bin/emu"
-if [ -x "$bin/emu-headless" ]; then emu="$bin/emu-headless"; fi
+emu="$bin/emu$exe"
+if [ -x "$bin/emu-headless$exe" ]; then emu="$bin/emu-headless$exe"; fi
 unset EMU
 mkdir -p tmp
 "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-bench.dis" tests/hosted64/jit-bench.b
@@ -31,6 +38,8 @@ else
             tr -d '\000' </proc/device-tree/model; printf '\n'
         fi
         printf 'Page size: '; getconf PAGESIZE
+    elif [ "$platform" = Nt/amd64 ]; then
+        printf '%s\n' "${PROCESSOR_IDENTIFIER:-Windows AMD64}"
     else
         grep -m1 'model name' /proc/cpuinfo || :
     fi

@@ -21,7 +21,7 @@
 typedef uchar JitUnit;
 #define JitRet 0xc3
 static const JitUnit jitpad[] = {0xf3, 0x0f, 0x1e, 0xfa}; /* ENDBR64 */
-typedef uintptr (__attribute__((ms_abi)) *JitFn)(uchar*, uchar*);
+typedef uintptr (__attribute__((ms_abi)) *JitFn)(uchar*, uchar*, void*, Inst**);
 #else
 #include "jit-arm64-emit.h"
 typedef uint JitUnit;
@@ -214,10 +214,13 @@ hostjitcompile(Module *m)
 		kind = JitLinear;
 		target = nil;
 		while(i < m->nprog && n < JitBlockMax && jitencode(m, i, &e)){
-			/* Guarded and FP instructions have their own entry so that
-			 * fallback/fault cannot replay prior side effects. */
-			if(n && (e.kind == JitGuard || e.kind == JitSingle ||
-			   (e.features & JitReals)))
+			/* Guards must be standalone so fallback cannot replay stores.
+			 * ARM64 FP is standalone; direct AMD64 FP sets its own PC. */
+			if(n && (e.kind == JitGuard || e.kind == JitSingle
+#if !defined(NT_AMD64) && !defined(AMD64_HYBRID_TEST)
+			   || (e.features & JitReals)
+#endif
+			   ))
 				break;
 			b = &j->entry[i];
 			b->off = pos*sizeof(JitUnit);
@@ -343,11 +346,16 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 	}
 	fn = (JitFn)(arena+j->slot*slotsize+b->off);
 	/* New interpreter threads start RX; every publisher restores RX too.
-	 * FP operations are standalone, with the same exception PC as Dis. */
-	if(b->features & JitReals)
+	 * ARM64 FP and guarded operations run standalone; AMD64 direct SSE2
+	 * may share a block and publishes the precise Dis PC at each FP op. */
+	if((b->features & JitReals) || b->kind == JitGuard)
 		R.PC = m->prog+index+1;
+	#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	result = fn(R.FP, R.MP, nil, &R.PC);
+#else
 	result = fn(R.FP, R.MP);
-	if(b->features & JitReals)
+#endif
+	if((b->features & JitReals) || b->kind == JitGuard)
 		R.PC = m->prog+index;
 	if(b->kind == JitGuard && result == 0)
 		return 0;  /* retry the untouched instruction in Dis */
@@ -367,6 +375,12 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			print(HOSTJIT_ARCH " JIT: %s native division executed\n", m->name);
 		if(features & JitReals)
 			print(HOSTJIT_ARCH " JIT: %s native real executed\n", m->name);
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(features & JitArrays)
+			print(HOSTJIT_ARCH " JIT: %s native array index executed\n", m->name);
+		if(features & JitIndirect)
+			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
+#endif
 	}
 	return b->n;
 }

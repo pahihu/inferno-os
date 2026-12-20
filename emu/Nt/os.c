@@ -409,7 +409,13 @@ TrapHandler(LPEXCEPTION_POINTERS ureg)
 	case EXCEPTION_FLT_UNDERFLOW:
 		/* clear exception flags and ensure safe empty state */
 #ifdef NT_AMD64
-		__asm__ __volatile__("fnclex; fninit");
+		{
+			u32 mxcsr;
+			__asm__ __volatile__("fnclex; fninit");
+			__asm__ __volatile__("stmxcsr %0" : "=m"(mxcsr));
+			mxcsr &= ~0x3fU; /* clear SSE status, preserve control */
+			__asm__ __volatile__("ldmxcsr %0" : : "m"(mxcsr));
+		}
 #else
 		_asm { fnclex };
 		_asm { fninit };
@@ -527,7 +533,9 @@ void
 FPsave(void *fptr)
 {
 #ifdef NT_AMD64
-	__asm__ __volatile__("fnstenv (%0)" : : "r"(fptr) : "memory");
+	FPU *f = fptr;
+	__asm__ __volatile__("fnstenv (%0)" : : "r"(f->env) : "memory");
+	__asm__ __volatile__("stmxcsr %0" : "=m"(f->mxcsr));
 #else
 	_asm {
 		mov	eax, fptr
@@ -540,7 +548,9 @@ void
 FPrestore(void *fptr)
 {
 #ifdef NT_AMD64
-	__asm__ __volatile__("fldenv (%0)" : : "r"(fptr) : "memory");
+	FPU *f = fptr;
+	__asm__ __volatile__("fldenv (%0)" : : "r"(f->env) : "memory");
+	__asm__ __volatile__("ldmxcsr %0" : : "m"(f->mxcsr));
 #else
 	_asm {
 		mov	eax, fptr
