@@ -174,8 +174,20 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 	PALETTEENTRY *pal;
 	int bsh, bsw, sx, sy;
 
-	if(attached)
+#ifdef NT_AMD64
+	/* The hosted console executable enters main(), not WinMain().
+	 * Initialize the GDI state before creating its first window. */
+	if(inst == nil){
+		inst = GetModuleHandle(nil);
+		cmdshow = SW_SHOWNORMAL;
+		strcpy(gkscanid, "emu_win32vk");
+	}
+#endif
+	if(attached){
+		c = displaychan;
+		k = chantodepth(c);
 		goto Return;
+	}
 
 	/* Compute bodersizes */
 	memset(&bs, 0, sizeof(bs));
@@ -183,9 +195,9 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 	bsw = bs.right - bs.left;
 	bsh = bs.bottom - bs.top;
 	sx = GetSystemMetrics(SM_CXFULLSCREEN) - bsw;
-	Xsize -= Xsize % 4;	/* Round down */
 	if(Xsize > sx)
 		Xsize = sx;
+	Xsize -= Xsize % 4;	/* DIB scan lines are DWORD-aligned */
 	sy = GetSystemMetrics(SM_CYFULLSCREEN) - bsh + 20;
 	if(Ysize > sy)
 		Ysize = sy;
@@ -265,7 +277,14 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 	SelectObject(screen, bits);
 	GdiFlush();
 #ifdef NT_AMD64
-	CreateThread(0, 0, winproc, nil, 0, &h);
+	{
+		HANDLE thread = CreateThread(0, 0, winproc, nil, 0, &h);
+		if(thread == nil){
+			fprint(2, "cannot start window thread: %ud\n", (uint)GetLastError());
+			return nil;
+		}
+		CloseHandle(thread);
+	}
 #else
 	CreateThread(0, 16384, winproc, nil, 0, &h);
 #endif
@@ -295,7 +314,8 @@ flushmemscreen(Rectangle r)
 	wr.top = r.min.y;
 	wr.right = r.max.x;
 	wr.bottom = r.max.y;
-	InvalidateRect(window, &wr, 0);
+	if(window != nil)
+		InvalidateRect(window, &wr, 0);
 }
 
 static void
@@ -607,12 +627,17 @@ winproc(LPVOID x)
 	}
 
 	if(window == nil){
-		fprint(2, "can't make window\n");
+		fprint(2, "can't make window: %ud\n", (uint)GetLastError());
 		ExitThread(0);
 	}
 
 	SetForegroundWindow(window);
 	ShowWindow(window, cmdshow);
+#ifdef NT_AMD64
+	/* STARTUPINFO can override the first ShowWindow call. */
+	if(!IsWindowVisible(window) && cmdshow != SW_HIDE)
+		ShowWindow(window, SW_SHOW);
+#endif
 	UpdateWindow(window);
 	// CloseWindow(window);
 
