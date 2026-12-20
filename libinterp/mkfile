@@ -94,7 +94,8 @@ keyringif.h:D:	$MODULES keyringif.m
 bench.h:D:../module/bench.m
 	rm -f $target && limbo -a -I../module ../module/bench.m > $target
 
-jit-arm64.$O:	jit-arm64-emit.h
+jit-hosted.$O:	jit-arm64-emit.h jit-amd64-emit.h jit-winmem.h
+jit-winmem.$O:	jit-winmem.h
 
 xec.$O:		optab.h  $ROOT/include/pool.h
 tk.$O:		$ROOT/include/tk.h  $ROOT/include/pool.h

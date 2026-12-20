@@ -1771,7 +1771,7 @@ xec(Prog *p)
 	int op, prevop = -1;
 	uintptr pc, base, offset;
 	Inst *prevpc = nil, *prevbase = nil;
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+#ifdef HOSTED_HYBRID_JIT
 	int native;
 	Inst *nextpc;
 #endif
@@ -1804,10 +1804,10 @@ xec(Prog *p)
 				print("Previous Dis instruction: PC %p text %p opcode %d\n", prevpc, prevbase, prevop);
 			error(exOp);
 		}
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+#ifdef HOSTED_HYBRID_JIT
 		/* Preserve scheduler quanta and Dis exception/debugger PCs. */
 		if(R.M->m->jit != nil &&
-		   (native = arm64jitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nextpc)) > 0){
+		   (native = hostjitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nextpc)) > 0){
 			prevpc = R.PC+native-1;
 			prevbase = R.M->prog;
 			prevop = prevpc->op;

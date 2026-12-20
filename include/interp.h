@@ -1,3 +1,13 @@
+/* Hybrid compiler keeps native code separate from Dis text. */
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64) || defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+#define HOSTED_HYBRID_JIT 1
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+#define HOSTJIT_ARCH "AMD64"
+#else
+#define HOSTJIT_ARCH "ARM64"
+#endif
+#endif
+
 typedef uchar		BYTE;		/* 8  bits */
 /* moved the WORD and UWORD to 9front/amd64/include/u.h
 	with the goal of making it architecture specific */
@@ -304,7 +314,7 @@ struct Module
 	Handler*	htab;	/* Exception handler table */
 	uintptr*	pctab;	/* dis pc to code pc when compiled */
 	void*	dlm;		/* dynamic C module */
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+#ifdef HOSTED_HYBRID_JIT
 	void*	jit;	/* immutable native leaf blocks, Dis text retained */
 #endif
 };
@@ -418,11 +428,11 @@ extern	void*		checktype(void*, Type*, char*, int);
 extern	void		cmovw(void*, void*);
 extern	Channel*	cnewc(Type*, void (*)(void), int);
 extern	int		compile(Module*, int, Modlink*);
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
-extern int arm64jitinit(void);
-extern int arm64jitcompile(Module*);
-extern int arm64jitrun(Module*, int, int, Inst**);
-extern void arm64jitfree(Module*);
+#ifdef HOSTED_HYBRID_JIT
+extern int hostjitinit(void);
+extern int hostjitcompile(Module*);
+extern int hostjitrun(Module*, int, int, Inst**);
+extern void hostjitfree(Module*);
 #endif
 extern	void		cqadd(Progq**, Prog*);
 extern	void		cqdel(Progq**);

@@ -9,7 +9,7 @@
 #define	A(r)	*((Array**)(r))
 
 Module*	modules;
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+#ifdef HOSTED_HYBRID_JIT
 int dontcompile = 1;
 #else
 int	dontcompile = 0; /* TODO compiler is broken on amd64 atleast */
@@ -611,16 +611,16 @@ parsemod(char *path, uchar *code, u32 length, Dir *dir)
 		m->entryt = m->type[entryt];
 	}
 
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+#ifdef HOSTED_HYBRID_JIT
 	/* A required module must obtain native code, even when automatic
 	 * compilation is off. DONTCOMPILE suppresses automatic JIT only. */
 	if(m->rt & MUSTCOMPILE){
-		if(!arm64jitcompile(m) || m->jit == nil){
+		if(!hostjitcompile(m) || m->jit == nil){
 			kwerrstr("native JIT required");
 			goto bad;
 		}
-	}else if(cflag && !(m->rt & DONTCOMPILE) && !arm64jitcompile(m) && cflag > 1)
-		print("ARM64 JIT: %s using interpreter (code allocation failed)\n", m->name);
+	}else if(cflag && !(m->rt & DONTCOMPILE) && !hostjitcompile(m) && cflag > 1)
+		print(HOSTJIT_ARCH " JIT: %s using interpreter (code allocation failed)\n", m->name);
 #else
 	if(cflag) {
 		if((m->rt&DONTCOMPILE) == 0 && !dontcompile)
@@ -700,8 +700,8 @@ freemod(Module *m)
 		free(m->type);
 	}
 	free(m->name);
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
-	arm64jitfree(m);
+#ifdef HOSTED_HYBRID_JIT
+	hostjitfree(m);
 #endif
 	free(m->prog);
 	free(m->path);

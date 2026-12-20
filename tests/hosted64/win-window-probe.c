@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 typedef struct {
     DWORD pid;
@@ -39,6 +40,7 @@ main(int argc, char **argv)
     Search s = {0};
     char cmd[4096], marker[4096], ready[4096];
     int i, n, pointer, wm, x = 32, y = 40, result = 1;
+    const char *mode = getenv("INFERNO_WIN_JIT");
 
     if(argc != 3 && (argc != 4 || (strcmp(argv[3], "--pointer") != 0 && strcmp(argv[3], "--wm-pointer") != 0))){
         fprintf(stderr, "usage: win-window-probe EMU-WIN.EXE ROOT [--pointer|--wm-pointer]\n");
@@ -47,7 +49,7 @@ main(int argc, char **argv)
     pointer = argc == 4;
     wm = pointer && strcmp(argv[3], "--wm-pointer") == 0;
     n = snprintf(cmd, sizeof(cmd),
-        "\"%s\" -c0 -r \"%s\" %s", argv[1], argv[2],
+        "\"%s\" -c%d -r \"%s\" %s", argv[1], mode && strcmp(mode, "1") == 0 ? 1 : 0, argv[2],
         wm ? "/dis/wm/wm.dis /tmp/hosted64-win-wm-pointer-probe.dis" :
         pointer ? "-d /tmp/hosted64-win-pointer-probe.dis" :
                   "/dis/wm/wm.dis wm/logon -u inferno");

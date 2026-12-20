@@ -4,7 +4,7 @@
 #include "raise.h"
 
 #if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
-/* Hosted ARM64 uses jit-arm64.c; full native PC translation is not qualified. */
+/* Hosted ARM64 uses jit-hosted.c; full native PC translation is not qualified. */
 void (*comvec)(void);
 int
 compile(Module *m, int size, Modlink *ml)

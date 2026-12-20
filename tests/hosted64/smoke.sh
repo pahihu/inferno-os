@@ -43,6 +43,13 @@ fi
 $cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
     tests/hosted64/jit-emit.c -o "$ROOT/tmp/hosted64-jit-emit$exe"
 "$ROOT/tmp/hosted64-jit-emit$exe"
+if [ "$platform" = Linux/amd64 ] || [ "$platform" = Nt/amd64 ]; then
+    winmem=
+    if [ "$platform" = Nt/amd64 ]; then winmem=libinterp/jit-winmem.c; fi
+    $cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
+        tests/hosted64/jit-win-amd64-native.c $winmem -o "$ROOT/tmp/hosted64-jit-win-amd64-native$exe"
+    "$ROOT/tmp/hosted64-jit-win-amd64-native$exe"
+fi
 "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-probe.dis" tests/hosted64/probe.b
 # An ELF shared library must not bind strdup to Inferno's private allocator.
 # Test this without X11 headers, a display server, or particular NSS modules.
@@ -107,29 +114,50 @@ if [ "$platform" = MacOSX/arm64 ] || [ "$platform" = Linux/arm64 ]; then
         printf '%s\n' "$out" | grep -E '(^|; )HOSTED64-ARM64-STARTUP$'
         printf '%s\n' "HOSTED64-ARM64-STARTUP PASS"
     fi
+fi
+jitarch=
+features=
+case "$platform" in
+    MacOSX/arm64|Linux/arm64) jitarch=ARM64; features="branch shift division real";;
+    Nt/amd64) jitarch=AMD64; features="branch shift division";;
+    Linux/amd64)
+        # Verification build: Microsoft x64 ABI with the POSIX code arena.
+        if [ "${INFERNO_TEST_WIN_AMD64_JIT:-0}" = 1 ]; then
+            jitarch=AMD64; features="branch shift division"
+        fi;;
+esac
+if [ -n "$jitarch" ]; then
+    if [ "$jitarch" = AMD64 ]; then
+        out=$("$emu" -v -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null)
+        printf '%s\n' "$out" | grep -E ' main .* interp$'
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+        out=$("$emu" -r "$ROOT" -c1 /dis/sh.dis -c 'echo HOSTED64-WIN-AMD64-STARTUP' </dev/null)
+        test "$out" = "HOSTED64-WIN-AMD64-STARTUP"
+        printf '%s\n' 'HOSTED64-WIN-AMD64-STARTUP PASS'
+    fi
     # Require evidence that the actual probe (not merely emuinit) executed
-    # machine code on the ARM64 host.
+    # machine code on the selected hybrid backend.
     out=$("$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
-    printf '%s\n' "$out" | grep -Fx 'ARM64 JIT: Arm64JitProbe native block executed'
-    for kind in branch shift division real; do
-        printf '%s\n' "$out" | grep -Fx "ARM64 JIT: Arm64JitProbe native $kind executed"
+    printf '%s\n' "$out" | grep -Fx "$jitarch JIT: Arm64JitProbe native block executed"
+    for kind in $features; do
+        printf '%s\n' "$out" | grep -Fx "$jitarch JIT: Arm64JitProbe native $kind executed"
     done
     printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
     "$bin/limbo" -I "$ROOT/module" -c -o "$ROOT/tmp/hosted64-jit-required.dis" tests/hosted64/jit-probe.b
     out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-required.dis </dev/null)
     test "$out" = "HOSTED64-ARM64-JIT PASS"
-    printf '%s\n' "HOSTED64-ARM64-MUSTCOMPILE PASS"
+    printf '%s\n' "HOSTED64-${jitarch}-MUSTCOMPILE PASS"
     "$bin/limbo" -I "$ROOT/module" -C -o "$ROOT/tmp/hosted64-jit-nocompile.dis" tests/hosted64/jit-probe.b
     out=$("$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-nocompile.dis </dev/null)
     printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
-    if printf '%s\n' "$out" | grep -q 'ARM64 JIT: Arm64JitProbe native'; then
+    if printf '%s\n' "$out" | grep -q "$jitarch JIT: Arm64JitProbe native"; then
         echo 'DONTCOMPILE ignored' >&2
         exit 1
     fi
-    printf '%s\n' "HOSTED64-ARM64-DONTCOMPILE PASS"
+    printf '%s\n' "HOSTED64-${jitarch}-DONTCOMPILE PASS"
     "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-loader-probe.dis" tests/hosted64/jit-loader-probe.b
     out=$("$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-loader-probe.dis </dev/null)
-    printf '%s\n' "$out" | grep -Fx 'ARM64 JIT: Arm64JitProbe native block executed'
+    printf '%s\n' "$out" | grep -Fx "$jitarch JIT: Arm64JitProbe native block executed"
     printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-LOADER PASS'
     out=$("$emu" -r "$ROOT" -c1 -d /tmp/hosted64-probe.dis </dev/null)
     test "$out" = "HOSTED64 PASS"
@@ -139,9 +167,11 @@ if [ "$platform" = MacOSX/arm64 ] || [ "$platform" = Linux/arm64 ]; then
     test "$out" = "HOSTED64-WMSHELL PASS"
     out=$("$emu" -r "$ROOT" -c1 -d /tmp/hosted64-exception-probe.dis </dev/null)
     test "$out" = "HOSTED64-EXCEPTION PASS"
-    printf '%s\n' "HOSTED64-ARM64-JIT-RUNTIME PASS"
+    out=$("$emu" -r "$ROOT" -c1 -d /tmp/hosted64-word-probe.dis </dev/null)
+    test "$out" = "HOSTED64-WORD PASS"
+    printf '%s\n' "HOSTED64-${jitarch}-JIT-RUNTIME PASS"
 fi
-if [ "$platform" = Linux/amd64 ]; then
+if [ "$platform" = Linux/amd64 ] && [ -z "$jitarch" ]; then
     cc -std=gnu11 -ffunction-sections -fdata-sections -Wl,--gc-sections \
         -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
         tests/hosted64/jit-amd64-abi.c -o "$ROOT/tmp/hosted64-jit-amd64-abi"
@@ -159,11 +189,9 @@ fi
 out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-polyhedra-probe.dis </dev/null)
 printf '%s\n' "$out"
 test "$out" = "HOSTED64-POLYHEDRA PASS"
-if [ "$platform" != Nt/amd64 ]; then
-    out=$("$emu" -r "$ROOT" -c1 -d /tmp/hosted64-polyhedra-probe.dis </dev/null)
-    test "$out" = "HOSTED64-POLYHEDRA PASS"
-    printf '%s\n' "HOSTED64-POLYHEDRA-JIT PASS"
-fi
+out=$("$emu" -r "$ROOT" -c1 -d /tmp/hosted64-polyhedra-probe.dis </dev/null)
+test "$out" = "HOSTED64-POLYHEDRA PASS"
+printf '%s\n' "HOSTED64-POLYHEDRA-JIT PASS"
 # The console emulator can provide a private memory display for Tk tests.
 # For an X11 build, opt in with INFERNO_TEST_TK=1 and a working DISPLAY.
 if { [ -x "$bin/emu-headless$exe" ] && cmp -s "$emu" "$bin/emu-headless$exe"; } ||
@@ -176,7 +204,7 @@ if { [ -x "$bin/emu-headless$exe" ] && cmp -s "$emu" "$bin/emu-headless$exe"; } 
     out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c0 -d /tmp/hosted64-tk-startup-probe.dis </dev/null)
     printf '%s\n' "$out"
     test "$out" = "HOSTED64-TK-STARTUP PASS"
-    if [ "$platform" = MacOSX/arm64 ] || [ "$platform" = Linux/arm64 ] || [ "$platform" = Linux/amd64 ]; then
+    if [ -n "$jitarch" ] || [ "$platform" = Linux/amd64 ]; then
         out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-tk-canvas-probe.dis </dev/null)
         test "$out" = "HOSTED64-TK-CANVAS PASS"
         out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-tk-startup-probe.dis </dev/null)

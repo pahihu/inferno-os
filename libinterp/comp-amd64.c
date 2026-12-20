@@ -3,8 +3,8 @@
 #include "interp.h"
 #include "raise.h"
 
-#ifdef NT_AMD64
-/* Hosted Windows AMD64 is currently interpreter-only. */
+#ifdef HOSTED_HYBRID_JIT
+/* Win64 uses native leaf blocks; never enter the SysV translator. */
 void (*comvec)(void);
 int
 compile(Module *m, int size, Modlink *ml)

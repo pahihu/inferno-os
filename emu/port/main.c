@@ -28,8 +28,10 @@ extern	int	mflag;
 	int	qflag;
 	int	xtblbit;
 	ulong	displaychan;
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+#ifdef HOSTED_HYBRID_JIT
 static int compileoption;
+#endif
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
 char *cputype = "arm64";
 #elif defined(LINUX_AMD64) || defined(NT_AMD64)
 char *cputype = "amd64";
@@ -145,7 +147,7 @@ option(int argc, char *argv[], void (*badusage)(void))
 		if (!isnum(cp))
 			badusage();
 		cflag = atoi(cp);
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+#ifdef HOSTED_HYBRID_JIT
 		compileoption = 1;
 #endif
 		if(cflag < 0|| cflag > 9)
@@ -272,13 +274,13 @@ main(int argc, char *argv[])
 		option(envc, enva, envusage);
 	}
 	option(argc, argv, usage);
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
-	if(cflag && !arm64jitinit()){
+#ifdef HOSTED_HYBRID_JIT
+	if(cflag && !hostjitinit()){
 		if(compileoption){
-			fprint(2, "ARM64 JIT: executable arena unavailable; run with -c0\n");
+			fprint(2, HOSTJIT_ARCH " JIT: executable arena unavailable; run with -c0\n");
 			exits("JIT unavailable");
 		}
-		fprint(2, "ARM64 JIT: executable arena unavailable; using interpreter\n");
+		fprint(2, HOSTJIT_ARCH " JIT: executable arena unavailable; using interpreter\n");
 		cflag = 0;
 	}
 #endif

@@ -245,6 +245,14 @@ for the raw measurements and tested revision.
 * Linux ARM64 uses the shared hybrid JIT with explicit `-c1`; startup
   has been confirmed on Raspberry Pi 5 (Debian Trixie). Native release
   benchmark and GUI qualification are pending.
+* Windows x64: opt-in native AMD64 hybrid JIT with `-c1`; `-c0`
+  (default) remains interpreted. This is a Microsoft-x64-ABI leaf-block
+  backend, not the Linux full-module translator. It retains Dis PCs,
+  executes direct integer/byte/big arithmetic, branches, shifts and
+  guarded division natively, and interprets FP, indirect operations,
+  calls and GC. Code pages transition from RW to RX using VirtualAlloc
+  and VirtualProtect, separate from ordinary heap data. Native Windows
+  qualification is required; `-c2` prints native execution evidence.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto
   need further regression coverage. This is a port candidate, not a production

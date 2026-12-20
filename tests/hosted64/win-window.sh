@@ -1,5 +1,6 @@
 #!/bin/sh
 # Run in a graphical Nt/amd64 staged build, from a Windows desktop.
+# INFERNO_WIN_JIT=1 selects -c1 instead of the default -c0.
 set -eu
 cd "$(dirname "$0")/../.."
 case "$(uname -s)/$(uname -m)" in

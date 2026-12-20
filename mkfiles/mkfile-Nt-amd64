@@ -1,4 +1,4 @@
-# Hosted 64-bit Windows (MinGW-w64 / llvm-mingw, MSYS shell, interpreter-only)
+# Hosted 64-bit Windows (MinGW-w64 / llvm-mingw, MSYS shell, hybrid JIT)
 # Overrides mkhost-Nt's rcsh settings without affecting legacy Nt/386.
 
 HOSTMODEL=	Nt
@@ -42,3 +42,6 @@ YFLAGS=		-d
 
 # Additional lib9 sources for hosted 64-bit Windows
 NT64FILES=	getcallerpc-Nt-amd64.$O setfcr-Nt-amd64.$O
+
+# Hosted Windows x64 leaf-block JIT (Microsoft ABI).
+JITFILES=jit-hosted.$O jit-winmem.$O

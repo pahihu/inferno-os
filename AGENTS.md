@@ -30,7 +30,13 @@
   including debugger, memory profiler, allocator tags and Tk event tokens.
 - Preserve the original 32-bit memory-device record format; use memstate64,
   memsum64, memevent64, and memprof64 for full-width host addresses.
-- Windows x64 GUI is interpreter-only; test physical toolbar/menu input
-  after building, in addition to the automated --wm-pointer regression.
+- Windows x64 uses the hybrid AMD64 JIT, opt-in with -c1. The native
+  Microsoft ABI leaf blocks must not call C, touch the host stack or use
+  nonvolatile registers. Reserve separate pages using VirtualAlloc, publish
+  RW to RX and flush the instruction cache. Keep unsupported/FP operations
+  in Dis. Require native execution evidence on Windows and use the Linux
+  Microsoft-ABI encoder regression for local verification. Test physical
+  toolbar/menu input in both modes after building, in addition to the
+  automated --wm-pointer regression (INFERNO_WIN_JIT=1 for native blocks).
   Git Bash/MSYS rewrites Inferno absolute path arguments unless path
   conversion is disabled; do not treat that as a GUI runtime failure.

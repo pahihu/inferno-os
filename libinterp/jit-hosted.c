@@ -1,24 +1,39 @@
 /*
- * Hosted ARM64 JIT.  The legacy ARM64 full-module translator remains
- * disabled on Darwin and Linux: its native PC relocation and helper calls need work.
- * This block compiler retains Dis PCs and the interpreter's ABI and GC.
+ * Hosted hybrid JIT: native leaf blocks retain Dis text, PCs, scheduler,
+ * exception dispatch, GC and complex operations in the interpreter.
  */
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+#ifndef NT_AMD64
 #include <sys/mman.h>
 #ifdef MACOSX_ARM64
 #include <pthread.h>
 #endif
+#endif
 #include "lib9.h"
 #include "isa.h"
 #include "interp.h"
+
+#ifdef HOSTED_HYBRID_JIT
+#ifdef NT_AMD64
+#include "jit-winmem.h"
+#endif
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+#include "jit-amd64-emit.h"
+typedef uchar JitUnit;
+#define JitRet 0xc3
+static const JitUnit jitpad[] = {0xf3, 0x0f, 0x1e, 0xfa}; /* ENDBR64 */
+typedef uintptr (__attribute__((ms_abi)) *JitFn)(uchar*, uchar*);
+#else
 #include "jit-arm64-emit.h"
+typedef uint JitUnit;
+#define JitRet 0xd65f03c0U
+static const JitUnit jitpad[] = {0xd503245fU}; /* BTI c */
+typedef uintptr (*JitFn)(uchar*, uchar*);
+#endif
 
 enum {
 	JitSlot = 4096,
 	JitSlots = 16*1024,
 	JitArenaSize = JitSlots*JitSlot,
-	JitRet = 0xd65f03c0U,
-	JitBti = 0xd503245fU,
 };
 typedef struct JitEntry JitEntry;
 typedef struct JitModule JitModule;
@@ -38,7 +53,7 @@ struct JitModule {
 /*
  * Single MAP_JIT reservation, so hardened-runtime builds do not need multiple
  * JIT mappings.  Slot bitmap and all compiler metadata live in normal RW data.
- * Linux uses a PROT_NONE reservation with per-module RW to RX transitions.
+ * Linux and Windows use inaccessible reservations with per-module RW to RX transitions.
  * Allocation, publication, execution and reclamation run under the Dis VM lock.
  */
 static uchar *arena;
@@ -47,16 +62,28 @@ static usize slotsize = JitSlot;
 static int nslots = JitSlots;
 
 int
-arm64jitinit(void)
+hostjitinit(void)
 {
 	void *p;
-#ifdef LINUX_ARM64
+#if !defined(MACOSX_ARM64)
 	long pagesize;
 #endif
 
 	if(arena != nil)
 		return 1;
-#ifdef MACOSX_ARM64
+#ifdef NT_AMD64
+	pagesize = winjitpagesize();
+	if(pagesize <= 0 || pagesize > JitArenaSize)
+		return 0;
+	if((usize)pagesize > slotsize)
+		slotsize = pagesize;
+	if(slotsize % pagesize || JitArenaSize % slotsize)
+		return 0;
+	nslots = JitArenaSize/slotsize;
+	p = winjitreserve(JitArenaSize);
+	if(p == nil)
+		return 0;
+#elif defined(MACOSX_ARM64)
 	if(!pthread_jit_write_protect_supported_np())
 		return 0;
 	p = mmap(nil, JitArenaSize, PROT_READ|PROT_WRITE|PROT_EXEC,
@@ -74,8 +101,10 @@ arm64jitinit(void)
 	nslots = JitArenaSize/slotsize;
 	p = mmap(nil, JitArenaSize, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 #endif
+#ifndef NT_AMD64
 	if(p == MAP_FAILED)
 		return 0;
+#endif
 	arena = p;
 #ifdef MACOSX_ARM64
 	pthread_jit_write_protect_np(1);
@@ -103,7 +132,7 @@ jitreserve(int slots)
 }
 
 void
-arm64jitfree(Module *m)
+hostjitfree(Module *m)
 {
 	JitModule *j;
 
@@ -111,7 +140,11 @@ arm64jitfree(Module *m)
 	if(j == nil)
 		return;
 	m->jit = nil;
-	memset(occupied+j->slot, 0, j->slots);
+#ifdef NT_AMD64
+	/* If decommit fails, keep these slots reserved rather than reuse them. */
+	if(winjitdecommit(arena+j->slot*slotsize, j->slots*slotsize))
+#endif
+		memset(occupied+j->slot, 0, j->slots);
 	free(j);
 }
 
@@ -141,11 +174,12 @@ jitencode(Module *m, int index, JitEmit *e)
  * operations, short remaining quanta or out-of-range operands use the VM.
  */
 int
-arm64jitcompile(Module *m)
+hostjitcompile(Module *m)
 {
 	int i, k, first, n, slots, slot, kind, features;
 	Inst *target;
-	uint fp, mp, *buf;
+	uint fp, mp;
+	JitUnit *buf;
 	usize words, pos, size;
 	JitEmit e;
 	JitEntry *b;
@@ -155,19 +189,19 @@ arm64jitcompile(Module *m)
 		return 1;
 	if(m->nprog <= 0)
 		return 1;
-	if(!arm64jitinit())
+	if(!hostjitinit())
 		return 0;
 	/* Upper bound: each emitted instruction has an entry and a return. */
 	words = 0;
 	for(i = 0; i < m->nprog; i++)
 		if(jitencode(m, i, &e))
-			words += e.n+2;
+			words += e.n+nelem(jitpad)+1;
 	if(words == 0)
 		return 1;      /* nothing safe to compile */
-	if(words > JitArenaSize/sizeof(uint))
+	if(words > JitArenaSize/sizeof(JitUnit))
 		return 0;
 	j = mallocz(sizeof(*j)+(m->nprog-1)*sizeof(JitEntry), 1);
-	buf = malloc(words*sizeof(uint));
+	buf = malloc(words*sizeof(JitUnit));
 	if(j == nil || buf == nil){
 		free(j);
 		free(buf);
@@ -186,12 +220,13 @@ arm64jitcompile(Module *m)
 			   (e.features & JitReals)))
 				break;
 			b = &j->entry[i];
-			b->off = pos*sizeof(uint);
+			b->off = pos*sizeof(JitUnit);
 			b->fp = e.fp;
 			b->mp = e.mp;
 			b->features = e.features;
-			buf[pos++] = JitBti; /* valid indirect call landing pad; NOP on older cores */
-			memmove(buf+pos, e.w, e.n*sizeof(uint));
+			memmove(buf+pos, jitpad, sizeof(jitpad));
+			pos += nelem(jitpad);
+			memmove(buf+pos, e.w, e.n*sizeof(JitUnit));
 			pos += e.n;
 			n++;
 			kind = e.kind;
@@ -223,7 +258,7 @@ arm64jitcompile(Module *m)
 			b->features = features;
 		}
 	}
-	size = pos*sizeof(uint);
+	size = pos*sizeof(JitUnit);
 	slots = (size+slotsize-1)/slotsize;
 	slot = jitreserve(slots);
 	if(slot < 0){
@@ -238,7 +273,10 @@ arm64jitcompile(Module *m)
 	 * possible Dis longjmp here. On Darwin write permission is per host thread.
 	 * Publish the entry table only after restoring RX and flushing caches.
 	 */
-#ifdef MACOSX_ARM64
+#ifdef NT_AMD64
+	if(!winjitpublish(arena+slot*slotsize, slots*slotsize, buf, size))
+		goto publishfailed;
+#elif defined(MACOSX_ARM64)
 	pthread_jit_write_protect_np(0);
 	memmove(arena+slot*slotsize, buf, size);
 	pthread_jit_write_protect_np(1);
@@ -251,13 +289,18 @@ arm64jitcompile(Module *m)
 	if(mprotect(arena+slot*slotsize, slots*slotsize, PROT_READ|PROT_EXEC) < 0)
 		goto publishfailed;
 #endif
+#ifndef NT_AMD64
 	segflush(arena+slot*slotsize, size);
+#endif
 	free(buf);
 	m->jit = j;
 	return 1;
-#ifdef LINUX_ARM64
+#ifndef MACOSX_ARM64
 publishfailed:
-	memset(occupied+slot, 0, slots);
+#ifdef NT_AMD64
+	if(winjitdecommit(arena+slot*slotsize, slots*slotsize))
+#endif
+		memset(occupied+slot, 0, slots);
 	free(buf);
 	free(j);
 	return 0;
@@ -265,13 +308,13 @@ publishfailed:
 }
 
 int
-arm64jitrun(Module *m, int index, int budget, Inst **nextpc)
+hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 {
 	JitModule *j;
 	JitEntry *b;
 	Frame *f;
 	Type *t;
-	uintptr (*fn)(uchar*, uchar*);
+	JitFn fn;
 	uintptr result;
 	int features;
 
@@ -298,7 +341,7 @@ arm64jitrun(Module *m, int index, int budget, Inst **nextpc)
 		if(t == nil || t->size < b->mp)
 			return 0;
 	}
-	fn = (uintptr(*)(uchar*, uchar*))(arena+j->slot*slotsize+b->off);
+	fn = (JitFn)(arena+j->slot*slotsize+b->off);
 	/* New interpreter threads start RX; every publisher restores RX too.
 	 * FP operations are standalone, with the same exception PC as Dis. */
 	if(b->features & JitReals)
@@ -311,19 +354,19 @@ arm64jitrun(Module *m, int index, int budget, Inst **nextpc)
 	*nextpc = b->kind == JitBranch && result ? b->target : m->prog+index+b->n;
 	if(cflag > 1 && !j->reported){
 		j->reported = 1;
-		print("ARM64 JIT: %s native block executed\n", m->name);
+		print(HOSTJIT_ARCH " JIT: %s native block executed\n", m->name);
 	}
 	if(cflag > 1){
 		features = b->features & ~j->features;
 		j->features |= features;
 		if(features & JitBranches)
-			print("ARM64 JIT: %s native branch executed\n", m->name);
+			print(HOSTJIT_ARCH " JIT: %s native branch executed\n", m->name);
 		if(features & JitShifts)
-			print("ARM64 JIT: %s native shift executed\n", m->name);
+			print(HOSTJIT_ARCH " JIT: %s native shift executed\n", m->name);
 		if(features & JitDivides)
-			print("ARM64 JIT: %s native division executed\n", m->name);
+			print(HOSTJIT_ARCH " JIT: %s native division executed\n", m->name);
 		if(features & JitReals)
-			print("ARM64 JIT: %s native real executed\n", m->name);
+			print(HOSTJIT_ARCH " JIT: %s native real executed\n", m->name);
 	}
 	return b->n;
 }

@@ -432,11 +432,11 @@ Loader_compile(void *a)
 		kwerrstr("compiled module");
 		return;
 	}
-#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+#ifdef HOSTED_HYBRID_JIT
 	/* The hybrid compiler preserves Dis text and all existing Modlinks.
 	 * An explicit request overrides the automatic compilation hint. */
 	if(cflag || f->flag){
-		if(!arm64jitcompile(m) || m->jit == nil){
+		if(!hostjitcompile(m) || m->jit == nil){
 			kwerrstr("native JIT unavailable for module");
 			return;
 		}
