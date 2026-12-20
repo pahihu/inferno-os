@@ -36,7 +36,7 @@ static uintptr
 run(Inst *inst, int n)
 {
 	JitEmit e;
-	uchar buf[512] = {0xf3, 0x0f, 0x1e, 0xfa}, *p = buf+4;
+	uchar buf[JitBlockMax*JitMaxBytes+16] = {0xf3, 0x0f, 0x1e, 0xfa}, *p = buf+4;
 	int k;
 
 	for(k = 0; k < n; k++){
@@ -46,6 +46,9 @@ run(Inst *inst, int n)
 		}
 		memmove(p, e.w, e.n);
 		p += e.n;
+	}
+	if(e.kind != JitBranch){
+		*p++ = 0x31; *p++ = 0xc0; /* production non-branch epilogue */
 	}
 	*p++ = 0xc3;
 #ifdef _WIN64
@@ -170,6 +173,45 @@ realtests(void)
 	_mm_setcsr(saved);
 }
 
+static void
+conversiontests(void)
+{
+	Inst i;
+	uint csr = _mm_getcsr();
+	double values[] = {0.0, -0.0, 0.49999999999999994, -0.49999999999999994,
+		0.5, -0.5, 1.5, -1.5, 2.49, -2.49, 1099511627776.5,
+		-1099511627776.5};
+	int k, r, op;
+	volatile double x, rounded;
+
+	memset(&i, 0, sizeof i);
+	i.add = SRC(AMP)|DST(AFP);
+	i.s.ind = 16;
+	i.d.ind = 64;
+	for(r = 0; r < 4; r++){
+		_mm_setcsr(((csr | 0x1f80) & ~0x603f) | (r<<13));
+		for(op = 0; op < 2; op++){
+			i.op = op ? ICVTFL : ICVTFW;
+			for(k = 0; k < nelem(values); k++){
+				x = values[k];
+				rounded = x < 0 ? x-0.5 : x+0.5;
+				data[2] = bits(x);
+				check(run(&i, 1) == 0 && frame[8] == (uintptr)(intptr)rounded,
+				      "real conversion matches Dis under active rounding");
+			}
+			data[2] = bits(INFINITY);
+			frame[8] = 123;
+			check(run(&i, 1) == JitGuardFailed && frame[8] == 123 && faultpc == &i+1,
+			      "infinite conversion fallback");
+			data[2] = bits(NAN);
+			check(run(&i, 1) == JitGuardFailed && frame[8] == 123, "NaN conversion fallback");
+			data[2] = bits(0x1p62);
+			check(run(&i, 1) == JitGuardFailed && frame[8] == 123, "large conversion fallback");
+		}
+	}
+	_mm_setcsr(csr);
+}
+
 #ifndef _WIN64
 /* Exercise a real hardware exception in the middle of a native block. The
  * Windows VM uses its own exception filter; Linux tests the precise PC and
@@ -249,21 +291,21 @@ arraytests(void)
 	i.d.ind = 72; /* index input */
 	i.reg = 64;   /* pointer output */
 	frame[9] = 2;
-	check(run(&i, 1) == 1 && frame[8] == (uintptr)&values[4], "generic element stride");
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)&values[4], "generic element stride");
 	i.op = IINDL;
-	check(run(&i, 1) == 1 && frame[8] == (uintptr)&values[2], "big array index");
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)&values[2], "big array index");
 	i.op = IINDW;
-	check(run(&i, 1) == 1 && frame[8] == (uintptr)&values[2], "word array index");
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)&values[2], "word array index");
 	i.op = IINDF;
-	check(run(&i, 1) == 1 && frame[8] == (uintptr)&values[2], "real array index");
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)&values[2], "real array index");
 	i.op = IINDB;
-	check(run(&i, 1) == 1 && frame[8] == (uintptr)((uchar*)values+2), "byte array index");
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)((uchar*)values+2), "byte array index");
 	frame[9] = 4;
-	check(run(&i, 1) == 0 && frame[8] == (uintptr)((uchar*)values+2), "upper bound guard");
+	check(run(&i, 1) == JitGuardFailed && frame[8] == (uintptr)((uchar*)values+2), "upper bound guard");
 	frame[9] = (uintptr)-1;
-	check(run(&i, 1) == 0 && frame[8] == (uintptr)((uchar*)values+2), "negative index guard");
+	check(run(&i, 1) == JitGuardFailed && frame[8] == (uintptr)((uchar*)values+2), "negative index guard");
 	data[2] = (uintptr)H;
-	check(run(&i, 1) == 0 && frame[8] == (uintptr)((uchar*)values+2), "nil array guard");
+	check(run(&i, 1) == JitGuardFailed && frame[8] == (uintptr)((uchar*)values+2), "nil array guard");
 
 	/* The VM uses raw interior pointers for array and ADT field addressing. */
 	memset(&i, 0, sizeof i);
@@ -275,20 +317,77 @@ arraytests(void)
 	frame[8] = (uintptr)values;
 	values[1] = 12;
 	values[2] = 30;
-	check(jitemit(&i, &e) && e.kind == JitGuard, "indirect operations standalone");
-	check(run(&i, 1) == 1 && values[2] == 42, "indirect read/modify/write");
+	check(jitemit(&i, &e) && e.kind == JitGuard, "indirect operations guarded");
+	check(run(&i, 1) == 0 && values[2] == 42, "indirect read/modify/write");
 	data[2] = (uintptr)H;
-	check(run(&i, 1) == 0 && values[2] == 42, "nil source guard");
+	check(run(&i, 1) == JitGuardFailed && values[2] == 42, "nil source guard");
 	data[2] = (uintptr)values;
 	frame[8] = 0;
-	check(run(&i, 1) == 0 && values[2] == 42, "null destination guard");
+	check(run(&i, 1) == JitGuardFailed && values[2] == 42, "null destination guard");
 	frame[8] = (uintptr)values;
 	i.op = IADDF;
 	values[1] = bits(2.0);
 	values[2] = bits(3.0);
-	check(run(&i, 1) == 1 && values[2] == bits(5.0), "indirect real arithmetic");
+	check(run(&i, 1) == 0 && values[2] == bits(5.0), "indirect real arithmetic");
 	i.op = IMOVP;
 	check(!jitemit(&i, &e), "GC-managed pointer store remains Dis");
+}
+
+/* Earlier writes must survive a later failed guard, and a suffix must
+ * execute independently. Include a branch and SSE2 after a guarded index. */
+static void
+fusiontests(void)
+{
+	Inst i[5];
+	Array a;
+	uintptr values[4];
+
+	memset(i, 0, sizeof i);
+	memset(&a, 0, sizeof a);
+	a.len = 4;
+	a.data = (uchar*)values;
+	data[2] = (uintptr)&a;
+	data[3] = bits(2.0);
+	frame[8] = 0;
+	frame[9] = 2;
+	frame[10] = 10;
+	values[2] = 40;
+	i[0].op = IADDW;
+	i[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[0].s.imm = 1;
+	i[0].d.ind = 80;
+	i[1].op = IINDW;
+	i[1].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[1].s.ind = 16;
+	i[1].reg = 64;
+	i[1].d.ind = 72;
+	i[2].op = IADDW;
+	i[2].add = SRC(AIMM)|DST(AFP|AIND)|AXNON;
+	i[2].s.imm = 2;
+	i[2].d.i.f = 64;
+	i[3].op = IADDF;
+	i[3].add = SRC(AMP)|DST(AFP)|AXNON;
+	i[3].s.ind = 24;
+	i[3].d.ind = 88;
+	i[4].op = IBEQW;
+	i[4].add = SRC(AFP)|DST(AIMM)|AXIMM;
+	i[4].s.ind = 80;
+	i[4].reg = 11;
+	frame[11] = bits(3.0);
+	check(run(i, 5) == 1 && frame[10] == 11 && values[2] == 42 &&
+	      frame[11] == bits(5.0) && faultpc == i+4,
+	      "index, indirect update, FP and branch in one block");
+	frame[9] = 4;
+	frame[10] = 10;
+	check(run(i, 5) == JitGuardFailed && faultpc == i+2 && frame[10] == 11 &&
+	      values[2] == 42 && frame[11] == bits(5.0),
+	      "late bounds guard preserves completed prefix and fault PC");
+	frame[9] = 2;
+	check(run(i+1, 4) == 1 && frame[10] == 11 && values[2] == 44 &&
+	      frame[11] == bits(7.0), "independent suffix entry");
+	frame[8] = (uintptr)H;
+	check(run(i+2, 3) == JitGuardFailed && faultpc == i+3 && frame[11] == bits(7.0),
+	      "indirect guard stops before following FP");
 }
 
 int
@@ -326,33 +425,33 @@ main(void)
 	frame[9] = (uintptr)-29;
 	data[2] = 3;
 	i[0].op = ISHRW;
-	check(run(i, 1) == 1 && frame[8] == (uintptr)-4, "signed shift");
+	check(run(i, 1) == 0 && frame[8] == (uintptr)-4, "signed shift");
 	i[0].op = ILSRW;
-	check(run(i, 1) == 1 && frame[8] == ((uintptr)-29 >> 3), "unsigned shift");
+	check(run(i, 1) == 0 && frame[8] == ((uintptr)-29 >> 3), "unsigned shift");
 	i[0].op = ISHLB;
 	((uchar*)frame)[72] = 200;
-	check(run(i, 1) == 1 && ((uchar*)frame)[64] == 64, "byte shift");
+	check(run(i, 1) == 0 && ((uchar*)frame)[64] == 64, "byte shift");
 	data[2] = 256;
-	check(run(i, 1) == 0 && ((uchar*)frame)[64] == 64, "wide count fallback");
+	check(run(i, 1) == JitGuardFailed && ((uchar*)frame)[64] == 64, "wide count fallback");
 	frame[9] = (uintptr)-29;
 	data[2] = 7;
 	i[0].op = IDIVW;
-	check(run(i, 1) == 1 && frame[8] == (uintptr)-4, "signed division");
+	check(run(i, 1) == 0 && frame[8] == (uintptr)-4, "signed division");
 	i[0].op = IMODW;
-	check(run(i, 1) == 1 && frame[8] == (uintptr)-1, "signed remainder");
+	check(run(i, 1) == 0 && frame[8] == (uintptr)-1, "signed remainder");
 	i[0].add = SRC(AMP)|DST(AMP)|AXINF;
 	i[0].d.ind = 32;
-	check(run(i, 1) == 1 && data[4] == (uintptr)-1, "module base restored after division");
+	check(run(i, 1) == 0 && data[4] == (uintptr)-1, "module base restored after division");
 	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
 	i[0].d.ind = 64;
 	data[2] = 0;
-	check(run(i, 1) == 0 && frame[8] == (uintptr)-1, "zero divisor fallback");
+	check(run(i, 1) == JitGuardFailed && frame[8] == (uintptr)-1, "zero divisor fallback");
 	data[2] = (uintptr)-1;
-	check(run(i, 1) == 0 && frame[8] == (uintptr)-1, "signed -1 fallback");
+	check(run(i, 1) == JitGuardFailed && frame[8] == (uintptr)-1, "signed -1 fallback");
 	i[0].op = IMODB;
 	((uchar*)data)[16] = 7;
 	((uchar*)frame)[72] = 200;
-	check(run(i, 1) == 1 && ((uchar*)frame)[64] == 4, "unsigned byte remainder");
+	check(run(i, 1) == 0 && ((uchar*)frame)[64] == 4, "unsigned byte remainder");
 
 	i[0].op = IMULW;
 	frame[9] = 1ULL<<40;
@@ -382,10 +481,12 @@ main(void)
 	i[0].op = IJMP;
 	check(run(i, 1) == 1, "unconditional branch");
 	realtests();
+	conversiontests();
 #ifndef _WIN64
 	realtraptest();
 #endif
 	arraytests();
+	fusiontests();
 	i[0].op = IFRAME;
 	check(!jitemit(i, &e), "frame allocation boundary");
 	i[0].op = IMOVW;

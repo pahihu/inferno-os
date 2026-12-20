@@ -14,9 +14,9 @@
   dedicated Linux arena page-aligned (including 16/64 KiB pages) and W^X;
   never use the legacy full-module ARM64 translator on hosted targets.
   Require native execution evidence in the Linux ARM64 smoke tests.
-- Guarded native operations must be standalone and leave the destination
-  untouched on fallback. Floating-point operations must preserve precise
-  Dis exception PCs. Require native execution evidence in macOS smoke tests.
+- ARM64 guarded native operations must be standalone. All guarded native
+  instructions must leave their destination untouched on fallback. Floating-
+  point operations must preserve precise Dis exception PCs. Require native execution evidence in macOS smoke tests.
 - Do not claim legacy targets or GUI paths pass unless they have been tested.
 - Release archives must be built and smoke-tested in fresh isolated trees,
   then relocated and benchmarked; report architecture-specific results only.
@@ -36,8 +36,10 @@
   RW to RX and flush the instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must
   publish the exact post-instruction Dis PC before each FP operation;
-  guarded operations remain standalone. Resolve guarded indirect
-  destinations before FP side effects; never infer a heap header from an
+  guarded AMD64 instructions may share blocks only when they preserve R9
+  and publish their exact post-instruction PC. Return the completed prefix
+  on guard failure, with no replay or scheduling-quanta loss. Resolve guarded
+  indirect destinations before FP side effects; never infer a heap header from an
   interior pointer. Keep managed pointer stores and unsupported operations
   in Dis. Require native execution evidence on Windows and use the Linux
   Microsoft-ABI encoder regression for local verification. Test physical

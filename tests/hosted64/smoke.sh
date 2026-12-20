@@ -150,7 +150,17 @@ if [ -n "$jitarch" ]; then
         out=$("$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-array-probe.dis </dev/null)
         printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitArrayProbe native array index executed'
         printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitArrayProbe native indirect executed'
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitArrayProbe native array block fused'
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitArrayProbe native partial block fallback'
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ARRAY PASS'
+        # Profiling must count actual native and interpreted dispatches.
+        out=$("$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-array-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ARRAY PASS'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE ind(x|w|b|f|l) [0-9]+ [1-9][0-9]*$'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE (mcall|ret) [1-9][0-9]* [0-9]+$'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE cvtfw [0-9]+ [1-9][0-9]*$'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE cvtfl [0-9]+ [1-9][0-9]*$'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-PROFILE PASS'
     fi
     if [ "$platform" = Nt/amd64 ]; then
         "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-win-fp-env.dis" tests/hosted64/jit-win-fp-env.b

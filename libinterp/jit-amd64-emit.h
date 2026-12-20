@@ -4,11 +4,12 @@
  * are volatile scratch; no calls, stack use or nonvolatile registers.
  * R9 is the fourth ABI argument, a pointer to R.PC. Linear instructions
  * preserve it so each direct SSE2 operation can publish its precise Dis PC
- * before executing. Guarded standalone instructions may use R9 as scratch.
+ * before executing. Guarded instructions also preserve R9.
  * Keep both frame/module argument registers live across each instruction.
  */
-enum { JitMaxBytes = 256, JitBlockMax = 16 };
+enum { JitMaxBytes = 512, JitBlockMax = 16 };
 enum { JitLinear, JitBranch, JitGuard, JitSingle };
+enum { JitGuardFailed = 2 };
 enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32 };
 typedef struct JitEmit JitEmit;
 struct JitEmit {
@@ -87,8 +88,8 @@ jitmem(JitEmit *e, int mode, intptr off, int size, int reg, int store)
 static void
 jitguard(JitEmit *e, int cc)
 {
-	jb(e, 0x70|cc); jb(e, 3);
-	jb(e, 0x31); jb(e, 0xc0); jb(e, 0xc3); /* xor eax,eax; ret */
+	jb(e, 0x70|cc); jb(e, 6);
+	jb(e, 0xb8); jimm(e, JitGuardFailed, 4); jb(e, 0xc3); /* mov eax,2; ret */
 }
 
 static void
@@ -152,9 +153,9 @@ jitloadarg(JitEmit *e, int mode, Adr *a, int size, int reg)
 {
 	if(!(mode & AIND))
 		return jitload(e, mode, a->imm, size, reg);
-	if(!jitaddress(e, mode, a, size, J9))
+	if(!jitaddress(e, mode, a, size, J10))
 		return 0;
-	jrawmem(e, J9, 0, size, reg, 0);
+	jrawmem(e, J10, 0, size, reg, 0);
 	return 1;
 }
 
@@ -264,8 +265,30 @@ static void
 jitreal(JitEmit *e, Inst *i)
 {
 	int op = i->op;
-	/* Indirect operands have already been checked and their standalone
-	 * entry has R.PC set by the runtime. Only direct blocks keep R9 live. */
+	if(op == ICVTFW || op == ICVTFL){
+		/* Match the interpreter's add/subtract half followed by
+		 * truncation, including current MXCSR rounding. Defer NaNs,
+		 * infinities and magnitudes >= 2^62 before any FP side effect.
+		 * This conservative integer-bit test avoids conversion traps
+		 * or implementation-defined overflow differences. */
+		e->kind = JitGuard;
+		jreg(e, 0x89, J11, Jax);
+		jb(e, 0x49); jb(e, 0xd1); jb(e, 0xe3); /* shl r11,1 */
+		jb(e, 0x49); jb(e, 0xb8); jimm(e, 0x87a0000000000000ULL, 8);
+		jreg(e, 0x39, J11, J8);
+		jitguard(e, 2);
+		jb(e, 0x49); jb(e, 0xb8); jimm(e, 0x3fe0000000000000ULL, 8);
+		jreg(e, 0x85, Jax, Jax);
+		jb(e, 0x79); jb(e, 5); /* jns: positive half */
+		jb(e, 0x49); jb(e, 0x0f); jb(e, 0xba); jb(e, 0xe8); jb(e, 63);
+		jmovx(e, 0, Jax, 1);
+		jmovx(e, 1, J8, 1);
+		jb(e, 0xf2); jb(e, 0x0f); jb(e, 0x58); jb(e, 0xc1);
+		jb(e, 0xf2); jb(e, 0x48); jb(e, 0x0f); jb(e, 0x2c); jb(e, 0xc0);
+		e->features |= JitReals;
+		return;
+	}
+	/* Guarded instructions have a PC checkpoint prepended by jitemit. */
 	if(e->kind != JitGuard)
 		jitfpc(e, i);
 	switch(op){
@@ -326,31 +349,30 @@ jitarray(Inst *i, JitEmit *e)
 	jimm(e, offsetof(Array, len), 4);
 	jitguard(e, 2);
 	if(size == 0){
-		jrawmem(e, J8, offsetof(Array, t), 8, J9, 0);
-		jitvalidptr(e, J9);
-		jrawmem(e, J9, offsetof(Type, size), 8, J9, 0);
-		jreg(e, 0x85, J9, J9);
+		jrawmem(e, J8, offsetof(Array, t), 8, J10, 0);
+		jitvalidptr(e, J10);
+		jrawmem(e, J10, offsetof(Type, size), 8, J10, 0);
+		jreg(e, 0x85, J10, J10);
 		jitguard(e, 15); /* positive element size */
-		jb(e, 0x49); jb(e, 0x0f); jb(e, 0xaf); jb(e, 0xc1); /* imul rax,r9 */
+		jb(e, 0x49); jb(e, 0x0f); jb(e, 0xaf); jb(e, 0xc2); /* imul rax,r10 */
 		jitguard(e, 1); /* no signed overflow */
 	}else if(size != 1){
 		jb(e, 0x48); jb(e, 0x6b); jb(e, 0xc0); jb(e, size);
 		jitguard(e, 1);
 	}
-	jrawmem(e, J8, offsetof(Array, data), 8, J9, 0);
-	jitvalidptr(e, J9);
-	jreg(e, 0x01, Jax, J9);
+	jrawmem(e, J8, offsetof(Array, data), 8, J10, 0);
+	jitvalidptr(e, J10);
+	jreg(e, 0x01, Jax, J10);
 	jitguard(e, 3);
 	if(!jitmem(e, mode, i->reg, 8, Jax, 1))
 		return 0;
 	e->kind = JitGuard;
 	e->features |= JitArrays;
-	jittrue(e);
 	return e->n;
 }
 
 static int
-jitemit(Inst *i, JitEmit *e)
+jitemitbody(Inst *i, JitEmit *e)
 {
 	int sz, dsz, msz, binary, shift, divide, rem, op, real, indirect;
 
@@ -394,11 +416,11 @@ jitemit(Inst *i, JitEmit *e)
 	case IMODW: case IMODL: rem = 1; /* fall through */
 	case IDIVW: case IDIVL: divide = 1; break;
 	case IADDF: case ISUBF: case IMULF: case IDIVF: real = 1; break;
-	case INEGF: case ICVTWF: case ICVTLF: real = 1; binary = 0; break;
+	case INEGF: case ICVTWF: case ICVTLF:
+	case ICVTFW: case ICVTFL: real = 1; binary = 0; break;
 	case ICVTRF: sz = 4; real = 1; binary = 0; break;
 	case ICVTFR: dsz = 4; real = 1; binary = 0; break;
-	/* Real-to-integer rounds half away from zero in Dis; defer it.
-	 * Managed pointer operations and other complex instructions stay Dis. */
+	/* Managed pointer operations and other complex instructions stay Dis. */
 	default: return 0;
 	}
 	msz = shift ? dsz : sz;
@@ -450,7 +472,27 @@ jitemit(Inst *i, JitEmit *e)
 		jrawmem(e, J10, 0, dsz, Jax, 1);
 	else if(!jitmem(e, UDST(i->add), i->d.imm, dsz, Jax, 1))
 		return 0;
-	if(e->kind == JitGuard)
-		jittrue(e);
+	return e->n;
+}
+
+/* A guard can leave a partly executed block, never a partly executed
+ * instruction. The public PC checkpoint is post-instruction, as in xec.
+ * The caller counts only the completed prefix and retries the failed op. */
+static int
+jitemit(Inst *i, JitEmit *e)
+{
+	JitEmit pc;
+
+	if(!jitemitbody(i, e))
+		return 0;
+	if(e->kind == JitGuard){
+		memset(&pc, 0, sizeof pc);
+		jitfpc(&pc, i);
+		if(e->n+pc.n > sizeof e->w)
+			return 0;
+		memmove(e->w+pc.n, e->w, e->n);
+		memmove(e->w, pc.w, pc.n);
+		e->n += pc.n;
+	}
 	return e->n;
 }

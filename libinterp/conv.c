@@ -27,6 +27,18 @@ char*	opnam[256];
 int	iconv(Fmt*);
 int	aconv(Fmt*);
 
+/* Opcode names for the optional hybrid execution histogram. */
+char*
+disopname(int op)
+{
+	int j;
+
+	for(j = 0; keywds[j].name != nil; j++)
+		if(keywds[j].op == op)
+			return keywds[j].name;
+	return "unknown";
+}
+
 int
 aconv(Fmt *f)
 {

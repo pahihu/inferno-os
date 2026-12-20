@@ -42,11 +42,17 @@ struct JitEntry {
 	uint fp, mp;    /* bounds of frame and module accesses */
 	int n;          /* Dis instructions through the common block return */
 	int kind, features;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	int ownfeatures;
+#endif
 	Inst *target;   /* validated Dis target of a branch terminator */
 };
 struct JitModule {
 	int slot, slots;
 	int reported, features;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	int fused, partial;
+#endif
 	JitEntry entry[1];
 };
 
@@ -168,7 +174,7 @@ jitencode(Module *m, int index, JitEmit *e)
 }
 
 /*
- * Compile maximal short runs of direct, nontrapping scalar instructions.
+ * Compile maximal short runs of supported scalar instructions.
  * Generate an entry for every Dis PC in a run: a jump into the middle of a
  * block starts that suffix, not the preceding instructions.  Unsupported
  * operations, short remaining quanta or out-of-range operands use the VM.
@@ -195,7 +201,11 @@ hostjitcompile(Module *m)
 	words = 0;
 	for(i = 0; i < m->nprog; i++)
 		if(jitencode(m, i, &e))
-			words += e.n+nelem(jitpad)+1;
+			words += e.n+nelem(jitpad)+1
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+				+2  /* non-branch epilogue: xor eax,eax */
+#endif
+				;
 	if(words == 0)
 		return 1;      /* nothing safe to compile */
 	if(words > JitArenaSize/sizeof(JitUnit))
@@ -214,19 +224,23 @@ hostjitcompile(Module *m)
 		kind = JitLinear;
 		target = nil;
 		while(i < m->nprog && n < JitBlockMax && jitencode(m, i, &e)){
-			/* Guards must be standalone so fallback cannot replay stores.
-			 * ARM64 FP is standalone; direct AMD64 FP sets its own PC. */
-			if(n && (e.kind == JitGuard || e.kind == JitSingle
-#if !defined(NT_AMD64) && !defined(AMD64_HYBRID_TEST)
-			   || (e.features & JitReals)
+			/* ARM64 retains standalone guards. AMD64 can return the
+			 * completed prefix using the failing instruction's PC. */
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			if(n && e.kind == JitSingle)
+#else
+			if(n && (e.kind == JitGuard || e.kind == JitSingle ||
+			   (e.features & JitReals)))
 #endif
-			   ))
 				break;
 			b = &j->entry[i];
 			b->off = pos*sizeof(JitUnit);
 			b->fp = e.fp;
 			b->mp = e.mp;
 			b->features = e.features;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			b->ownfeatures = e.features;
+#endif
 			memmove(buf+pos, jitpad, sizeof(jitpad));
 			pos += nelem(jitpad);
 			memmove(buf+pos, e.w, e.n*sizeof(JitUnit));
@@ -236,13 +250,24 @@ hostjitcompile(Module *m)
 			if(kind == JitBranch)
 				target = m->prog[i].d.ins;
 			i++;
-			if(kind != JitLinear)
+			if(kind != JitLinear
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			   && kind != JitGuard
+#endif
+			   )
 				break;
 		}
 		if(n == 0){
 			i++;
 			continue;
 		}
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		/* Non-branch success has a normalized return value, even
+		 * when the final scalar instruction leaves 2 in RAX. */
+		if(kind != JitBranch){
+			buf[pos++] = 0x31; buf[pos++] = 0xc0; /* xor eax,eax */
+		}
+#endif
 		buf[pos++] = JitRet;
 		fp = mp = 0;
 		features = 0;
@@ -319,7 +344,7 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 	Type *t;
 	JitFn fn;
 	uintptr result;
-	int features;
+	int features, done;
 
 	j = m->jit;
 	if(j == nil || index < 0 || index >= m->nprog)
@@ -345,27 +370,55 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			return 0;
 	}
 	fn = (JitFn)(arena+j->slot*slotsize+b->off);
-	/* New interpreter threads start RX; every publisher restores RX too.
-	 * ARM64 FP and guarded operations run standalone; AMD64 direct SSE2
-	 * may share a block and publishes the precise Dis PC at each FP op. */
+	done = b->n;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	/* R9 remains live, and each guarded or FP operation publishes its
+	 * precise post-instruction PC. 2 is reserved for a failed guard. */
+	result = fn(R.FP, R.MP, nil, &R.PC);
+	if(result == JitGuardFailed){
+		done = R.PC-(m->prog+index)-1;
+		R.PC = m->prog+index;
+		if(done <= 0)
+			return 0; /* retry first instruction in Dis */
+		*nextpc = m->prog+index+done;
+	}else{
+		R.PC = m->prog+index;
+		*nextpc = b->kind == JitBranch && result ? b->target : m->prog+index+done;
+	}
+#else
 	if((b->features & JitReals) || b->kind == JitGuard)
 		R.PC = m->prog+index+1;
-	#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	result = fn(R.FP, R.MP, nil, &R.PC);
-#else
 	result = fn(R.FP, R.MP);
-#endif
 	if((b->features & JitReals) || b->kind == JitGuard)
 		R.PC = m->prog+index;
 	if(b->kind == JitGuard && result == 0)
-		return 0;  /* retry the untouched instruction in Dis */
-	*nextpc = b->kind == JitBranch && result ? b->target : m->prog+index+b->n;
+		return 0;
+	*nextpc = b->kind == JitBranch && result ? b->target : m->prog+index+done;
+#endif
 	if(cflag > 1 && !j->reported){
 		j->reported = 1;
 		print(HOSTJIT_ARCH " JIT: %s native block executed\n", m->name);
 	}
 	if(cflag > 1){
-		features = b->features & ~j->features;
+		features = b->features;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(done < b->n){
+			int k;
+			features = 0;
+			for(k = 0; k < done; k++)
+				features |= j->entry[index+k].ownfeatures;
+		}
+		if(!j->fused && done > 1 &&
+		   (features & (JitArrays|JitIndirect)) == (JitArrays|JitIndirect)){
+			j->fused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native array block fused\n", m->name);
+		}
+		if(!j->partial && done < b->n){
+			j->partial = 1;
+			print(HOSTJIT_ARCH " JIT: %s native partial block fallback\n", m->name);
+		}
+#endif
+		features &= ~j->features;
 		j->features |= features;
 		if(features & JitBranches)
 			print(HOSTJIT_ARCH " JIT: %s native branch executed\n", m->name);
@@ -382,6 +435,6 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
 #endif
 	}
-	return b->n;
+	return done;
 }
 #endif

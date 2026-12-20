@@ -250,10 +250,16 @@ for the raw measurements and tested revision.
   backend, not the Linux full-module translator. It retains Dis PCs,
   executes integer/byte/big arithmetic, branches, shifts, guarded division,
   SSE2 real arithmetic/comparisons/conversions, guarded array indexing and
-  indirect scalar accesses. Real-to-integer conversions, managed pointer
-  stores, calls and GC remain interpreted. Code pages transition from RW to RX using VirtualAlloc
+  indirect scalar accesses. Guarded operations share native blocks with
+  precise partial fallback. Real-to-integer conversions use SSE2 for finite
+  magnitudes below 2^62; other values, managed pointer stores, calls and GC
+  remain interpreted. Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.
+  `-c3` additionally prints cumulative per-opcode dispatch histograms to
+  stderr every million instructions and at top-level Dis returns/exits.
+  Each opcode row contains interpreted dispatches then completed native
+  instructions; profiling is not suitable for timing runs.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto
   need further regression coverage. This is a port candidate, not a production

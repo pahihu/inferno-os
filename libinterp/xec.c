@@ -1735,6 +1735,36 @@ showprog(Prog *p)
 	}
 }
 
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* -c3 is a diagnostic mode. The Dis VM lock serializes these counters.
+ * Native counts include only the returned completed prefix; interpreted
+ * counts count dispatches (including trapping instructions). No profiling
+ * calls are made from generated code or the host fault handler. */
+static uvlong jitcounts[2][MAXDIS], jitcount, jitlast;
+
+static void
+jitprofile(Inst *pc, int n, int native, int final)
+{
+	int k, op;
+
+	for(k = 0; k < n; k++){
+		op = pc[k].op;
+		if(op < MAXDIS)
+			jitcounts[native][op]++;
+	}
+	jitcount += n;
+	if(jitcount-jitlast < 1000000 && !final)
+		return;
+	jitlast = jitcount;
+	fprint(2, "AMD64 JIT PROFILE total %llud\n", jitcount);
+	for(op = 0; op < MAXDIS; op++)
+		if(jitcounts[0][op] || jitcounts[1][op])
+			fprint(2, "AMD64 JIT PROFILE %s %llud %llud\n",
+				disopname(op), jitcounts[0][op], jitcounts[1][op]);
+	fprint(2, "AMD64 JIT PROFILE end\n");
+}
+#endif
+
 void
 xec(Prog *p)
 {
@@ -1778,6 +1808,10 @@ xec(Prog *p)
 		/* Preserve scheduler quanta and Dis exception/debugger PCs. */
 		if(R.M->m->jit != nil &&
 		   (native = hostjitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nextpc)) > 0){
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			if(cflag == 3)
+				jitprofile(R.PC, native, 1, 0);
+#endif
 			prevpc = R.PC+native-1;
 			prevbase = R.M->prog;
 			prevop = prevpc->op;
@@ -1802,6 +1836,11 @@ xec(Prog *p)
 		prevpc = R.PC;
 		prevbase = R.M->prog;
 		prevop = op;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(cflag == 3)
+			jitprofile(R.PC, 1, 0, op == IEXIT ||
+				(op == IRET && ((Frame*)R.FP)->fp == nil));
+#endif
 		dec[R.PC->add]();
 		R.PC++;
 		optab[op]();
