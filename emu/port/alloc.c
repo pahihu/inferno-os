@@ -79,7 +79,7 @@ enum {
 	Monitor = 1
 };
 
-void	(*memmonitor)(int, uintptr, void *, uintptr) = nil;
+Memmonitor *memmonitor = nil;
 #define	MM(v,pc,base,size)	if(!Monitor || memmonitor==nil){} else memmonitor((v),(pc),(base),(size))
 
 #define CKLEAK	0
@@ -788,7 +788,7 @@ pooldump(Pool *p)
 	while(base != nil) {
 		print("\tbase #%.8p ptr #%.8p", base, ptr);
 		if(ptr->magic == MAGIC_A || ptr->magic == MAGIC_I)
-			print("\tA%.5d pc 0x%p\n", ptr->size, getmalloctag(ptr));
+			print("\tA%.5d pc 0x%zx\n", ptr->size, getmalloctag(ptr));
 		else if(ptr->magic == MAGIC_E)
 			print("\tE\tL#%.8p\tS#%.8lx\n", ptr->clink, ptr->csize);
 		else
@@ -868,7 +868,7 @@ static void
 _poolfault(void *v, char *msg, uintptr c)
 {
 	auditmemloc(msg, v);
-	panic("%s %lux (from %lux/%lux)", msg, v, getcallerpc(&v), c);
+	panic("%s %p (from %zx/%zx)", msg, v, getcallerpc(&v), c);
 }
 
 static void

@@ -249,3 +249,16 @@ for the raw measurements and tested revision.
   native kernels, full graphics, optional applications, networking and crypto
   need further regression coverage. This is a port candidate, not a production
   release.
+
+### Hosted memory diagnostics
+
+The hosted memory device supports full-width records via
+`#%/memstate64`, `#%/memsum64`, `#%/memevent64` and `#%/memprof64`.
+Each field is an unsigned 64-bit big-endian integer. State and summary
+records contain two fields (address/count, size/flags); event records
+contain four fields (pool, caller PC, base address, size); profile records
+contain four fields (pool, caller PC, allocation count, total size).
+State header/summary records and size flag bits 30–31 retain their
+original meanings. Read complete records at aligned offsets.
+The original file names retain their 32-bit big-endian low-word projection
+for compatibility; use the 64-bit variants for host addresses.

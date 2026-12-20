@@ -248,3 +248,7 @@ void		cleancname(Cname*);
 void		cnameclose(Cname*);
 
 #pragma varargck argpos iprint 1
+
+/* Host memory monitor: addresses and sizes must not use C long on LLP64. */
+typedef void Memmonitor(int, uintptr, void*, uintptr);
+extern Memmonitor *memmonitor;

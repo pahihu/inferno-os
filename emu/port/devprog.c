@@ -93,8 +93,8 @@ typedef struct Heapqry Heapqry;
 struct Heapqry
 {
 	char	fmt;
-	ulong	addr;
-	ulong	module;
+	uintptr	addr;
+	uintptr	module;
 	int	count;
 };
 
@@ -613,7 +613,6 @@ calldepth(REG *reg)
 static int
 progheap(Heapqry *hq, char *va, int count, ulong offset)
 {
-	WORD *w;
 	void *p;
 	List *hd;
 	Array *a;
@@ -621,13 +620,9 @@ progheap(Heapqry *hq, char *va, int count, ulong offset)
 	Module *m;
 	Modlink *ml;
 	Channel *c;
-#ifdef _WIN64
 	uintptr addr;
-#else
-	ulong addr;
-#endif
 	String *ss;
-	union { REAL r; LONG l; WORD w[2]; } rock;
+	union { REAL r; LONG l; } rock;
 	int i, s, n, len, signed_off;
 	Type *t;
 
@@ -650,18 +645,14 @@ progheap(Heapqry *hq, char *va, int count, ulong offset)
 		case 'V':
 			if(addr & 3)
 				return -1;
-			w = (WORD*)addr;
-			rock.w[0] = w[0];
-			rock.w[1] = w[1];
+			memmove(&rock, (void*)addr, sizeof(rock));
 			n += snprint(va+n, count-n, "%lld\n", rock.l);
 			s = sizeof(LONG);
 			break;
 		case 'R':
 			if(addr & 3)
 				return -1;
-			w = (WORD*)addr;
-			rock.w[0] = w[0];
-			rock.w[1] = w[1];
+			memmove(&rock, (void*)addr, sizeof(rock));
 			n += snprint(va+n, count-n, "%g\n", rock.r);
 			s = sizeof(REAL);
 			break;
@@ -669,7 +660,7 @@ progheap(Heapqry *hq, char *va, int count, ulong offset)
 			if(addr & 3)
 				return -1;
 			for(m = modules; m != nil; m = m->link)
-				if(m == (Module*)hq->module)
+				if((uintptr)m == hq->module || (uintptr)m->prog == hq->module)
 					break;
 			if(m == nil)
 				error(Ebadctl);
@@ -683,8 +674,8 @@ progheap(Heapqry *hq, char *va, int count, ulong offset)
 			p = *(void**)addr;
 			fmt = "nil\n";
 			if(p != H)
-				fmt = "%lux\n";
-			n += snprint(va+n, count-n, fmt, p);
+				fmt = "%zux\n";
+			n += snprint(va+n, count-n, fmt, (uintptr)p);
 			s = sizeof(WORD);
 			break;
 		case 'L':
@@ -732,8 +723,10 @@ progheap(Heapqry *hq, char *va, int count, ulong offset)
 			if(addr & 3)
 				return -1;
 			ml = *(Modlink**)addr;
-			fmt = ml == H ? "nil\n" : "%lux\n";
-			n += snprint(va+n, count-n, fmt, ml->MP);
+			if(ml == H)
+				n += snprint(va+n, count-n, "nil\n");
+			else
+				n += snprint(va+n, count-n, "%zux\n", (uintptr)ml->MP);
 			s = sizeof(WORD);
 			break;
 		case 'c':
@@ -1153,9 +1146,9 @@ progwrite(Chan *c, void *va, long n, vlong offset)
 		memmove(buf, va, i);
 		buf[i] = '\0';
 		hq = c->aux;
-		hq->addr = strtoul(buf, &b, 0);
+		hq->addr = (uintptr)strtoull(buf, &b, 0);
 		if(*b == '+')
-			hq->module = strtoul(b, &b, 0);
+			hq->module = (uintptr)strtoull(b+1, &b, 0);
 		if(*b++ != '.')
 			error(Ebadctl);
 		hq->fmt = *b++;

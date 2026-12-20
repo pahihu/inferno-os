@@ -135,7 +135,7 @@ enum
 #define TKI2F(i)	((i)*Tkfpscalar)
 extern	int TKF2I(int);
 /*#define TKF2I(f)	(((f) + Tkfpscalar/2)/Tkfpscalar)*/
-#define IAUX(i)		((void*)i)
+#define IAUX(i)		((void*)(intptr)(i))
 #define AUXI(i)		((intptr)i)
 #define TKKEY(i)	((i)&0xFFFF)
 

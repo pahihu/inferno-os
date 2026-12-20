@@ -2009,9 +2009,9 @@ tkrepeat(Tk *tk, void (*callback)(Tk*, void*, int), void *note, int pause, int i
 	rptto = pause;
 	rptint = interval;
 	if (!autorpt)
-		autorpt = rptproc("autorepeat", TkRptclick, (void*)rptid, rptactive, ckrpt, dorpt);
+		autorpt = rptproc("autorepeat", TkRptclick, (void*)(intptr)rptid, rptactive, ckrpt, dorpt);
 	else
-		rptwakeup((void*)rptid, autorpt);
+		rptwakeup((void*)(intptr)rptid, autorpt);
 }
 
 static int

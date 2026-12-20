@@ -565,7 +565,7 @@ tksetkeyfocus(TkTop *top, Tk *new, int dir)
 		focusdirty(old);
 	}
 	if(new != nil && new != top->root){
-		tkdeliver(new, TkFocusin, (void*)dir);
+		tkdeliver(new, TkFocusin, (void*)(intptr)dir);
 		focusdirty(new);
 	}
 }

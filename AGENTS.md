@@ -20,3 +20,17 @@
 - Do not claim legacy targets or GUI paths pass unless they have been tested.
 - Release archives must be built and smoke-tested in fresh isolated trees,
   then relocated and benchmarked; report architecture-specific results only.
+- Windows amd64 uses LLP64, not LP64: C long and DWORD are 32-bit;
+  pointers and Dis WORD/INT are 64-bit. Use uintptr/intptr for host
+  addresses, WORD/UWORD for Dis word slots, explicit fixed-width types
+  for wire fields, and offsetof for structure offsets. Never silence
+  pointer-width warnings with a narrowing cast. The Nt/amd64 build treats
+  pointer/integer width warnings as errors. Share callback prototypes
+  across callers and implementations, and audit address parsing/formatting
+  including debugger, memory profiler, allocator tags and Tk event tokens.
+- Preserve the original 32-bit memory-device record format; use memstate64,
+  memsum64, memevent64, and memprof64 for full-width host addresses.
+- Windows x64 GUI is interpreter-only; test physical toolbar/menu input
+  after building, in addition to the automated --wm-pointer regression.
+  Git Bash/MSYS rewrites Inferno absolute path arguments unless path
+  conversion is disabled; do not treat that as a GUI runtime failure.

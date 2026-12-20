@@ -33,6 +33,13 @@ if [ "$(uname -s)" = Linux ] && [ -f emu/port/devpointer.c ]; then
         tests/hosted64/pointer-queue.c -o "$ROOT/tmp/hosted64-pointer-queue"
     "$ROOT/tmp/hosted64-pointer-queue"
 fi
+if [ "$platform" = Linux/amd64 ]; then
+    cc -std=gnu11 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -I "$ROOT/$platform/include" -I "$ROOT/include" \
+        tests/hosted64/das-amd64-immediate.c -o "$ROOT/tmp/hosted64-das-amd64"
+    "$ROOT/tmp/hosted64-das-amd64"
+    printf "%s\n" "HOSTED64-DAS-AMD64 PASS"
+fi
 $cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
     tests/hosted64/jit-emit.c -o "$ROOT/tmp/hosted64-jit-emit$exe"
 "$ROOT/tmp/hosted64-jit-emit$exe"
@@ -52,6 +59,10 @@ test "$out" = "HOSTED64 PASS"
 out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-word-probe.dis </dev/null)
 printf '%s\n' "$out"
 test "$out" = "HOSTED64-WORD PASS"
+"$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-pointer-abi-probe.dis" tests/hosted64/pointer-abi-probe.b
+out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-pointer-abi-probe.dis </dev/null)
+printf '%s\n' "$out"
+test "$out" = "HOSTED64-POINTER-ABI PASS"
 out=$("$emu" -r "$ROOT" -c0 /dis/sh.dis -c 'echo HOSTED64-SHELL | cat' </dev/null)
 printf '%s\n' "$out"
 test "$out" = "HOSTED64-SHELL"

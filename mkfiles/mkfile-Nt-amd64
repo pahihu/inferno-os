@@ -23,6 +23,8 @@ CFLAGS=		-g -O1\
 		-fno-common\
 		-Wno-deprecated-declarations\
 		-Wno-pointer-sign\
+		-Werror=pointer-to-int-cast\
+		-Werror=int-to-pointer-cast\
 		-Wno-format\
 		-I$ROOT/Nt/amd64/include\
 		-I$ROOT/include\

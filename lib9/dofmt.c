@@ -336,9 +336,9 @@ _ifmt(Fmt *f)
 	if(f->r == 'p'){
 		if(sizeof(void*) == sizeof(uvlong)){
 			isv = 1;
-			vu = (uvlong)va_arg(f->args, void*);
+			vu = (uvlong)(uintptr)va_arg(f->args, void*);
 		} else
-			u = (ulong)va_arg(f->args, void*);
+			u = (ulong)(uintptr)va_arg(f->args, void*);
 		f->r = 'x';
 		fl |= FmtUnsigned;
 	}else if(fl & FmtVLong){

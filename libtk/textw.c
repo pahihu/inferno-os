@@ -17,7 +17,7 @@
 
 #define FLUSH() flushimage(tk->env->top->display, 1)
 
-#define	O(t, e)		((long)(&((t*)0)->e))
+#define	O(t, e)		((int)offsetof(t, e))
 
 /* Layout constants */
 enum {
@@ -69,10 +69,10 @@ static
 TkOption textopts[] =
 {
 	"wrap",			OPTstab, O(TkText, opts[TkTwrap]),	tkwrap,
-	"spacing1",		OPTnndist, O(TkText, opts[TkTspacing1]),	(void *)O(Tk, env),
-	"spacing2",		OPTnndist, O(TkText, opts[TkTspacing2]),	(void *)O(Tk, env),
-	"spacing3",		OPTnndist, O(TkText, opts[TkTspacing3]),	(void *)O(Tk, env),
-	"tabs",			OPTtabs, O(TkText, tabs), 		(void *)O(Tk, env),
+	"spacing1",		OPTnndist, O(TkText, opts[TkTspacing1]),	IAUX(O(Tk, env)),
+	"spacing2",		OPTnndist, O(TkText, opts[TkTspacing2]),	IAUX(O(Tk, env)),
+	"spacing3",		OPTnndist, O(TkText, opts[TkTspacing3]),	IAUX(O(Tk, env)),
+	"tabs",			OPTtabs, O(TkText, tabs), 		IAUX(O(Tk, env)),
 	"xscrollcommand",	OPTtext, O(TkText, xscroll),		nil,
 	"yscrollcommand",	OPTtext, O(TkText, yscroll),		nil,
 	"insertwidth",		OPTnndist, O(TkText, inswidth),		nil,

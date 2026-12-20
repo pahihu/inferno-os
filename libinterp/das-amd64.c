@@ -1,16 +1,16 @@
 #include <lib9.h>
 #include <kernel.h>
 
-int	i386inst(ulong, char, char*, int);
-int	i386das(ulong, char*, int);
-int	i386instlen(ulong);
+int	i386inst(uvlong, char, char*, int);
+int	i386das(uvlong, char*, int);
+int	i386instlen(uvlong);
 
 static uchar *dasdata;
 
 static char *
-_hexify(char *buf, ulong p, int zeros)
+_hexify(char *buf, uvlong p, int zeros)
 {
-	ulong d;
+	uvlong d;
 
 	d = p/16;
 	if(d)
@@ -29,7 +29,7 @@ typedef struct Instr Instr;
 struct	Instr
 {
 	uchar	mem[1+1+1+1+2+1+1+4+4];		/* raw instruction */
-	ulong	addr;		/* address of start of instruction */
+	uvlong	addr;		/* address of start of instruction */
 	int	n;		/* number of bytes in instruction */
 	char	*prefix;	/* instr prefix */
 	char	*segment;	/* segment override */
@@ -42,9 +42,9 @@ struct	Instr
 	char	index;		/* bits 3-5 of SIB */
 	char	base;		/* bits 0-2 of SIB */
 	short	seg;		/* segment of far address */
-	ulong	disp;		/* displacement */
-	ulong 	imm;		/* immediate */
-	ulong 	imm2;		/* second immediate operand */
+	uvlong	disp;		/* displacement */
+	uvlong 	imm;		/* immediate */
+	uvlong 	imm2;		/* second immediate operand */
 	char	*curr;		/* fill level in output buffer */
 	char	*end;		/* end of output buffer */
 	char	*err;		/* error message */
@@ -1050,18 +1050,18 @@ igets(Instr *ip, ushort *sp)
  *  get 4 bytes of the instruction
  */
 static int
-igetl(Instr *ip, ulong *lp)
+igetl(Instr *ip, uvlong *lp)
 {
 	ushort s;
-	long	l;
+	u32	l;
 
 	if (igets(ip, &s) < 0)
 		return -1;
 	l = s;
 	if (igets(ip, &s) < 0)
 		return -1;
-	l |= (s<<16);
-	*lp = l;
+	l |= (u32)s<<16;
+	*lp = (uvlong)(vlong)(s32)l;
 	return 1;
 }
 
@@ -1069,18 +1069,13 @@ igetl(Instr *ip, ulong *lp)
  *  get 8 bytes of the instruction
  */
 static int
-igetll(Instr *ip, ulong *lp)
+igetll(Instr *ip, uvlong *lp)
 {
-	long	l;
-	long long ll;
+	uvlong lo, hi;
 
-	if (igetl(ip, &l) < 0)
+	if (igetl(ip, &lo) < 0 || igetl(ip, &hi) < 0)
 		return -1;
-	ll = l&(0x00000000ffffffff);
-	if (igetl(ip, &l) < 0)
-		return -1;
-	ll |= (l<<32);
-	*lp = ll;
+	*lp = (u32)lo | ((uvlong)(u32)hi << 32);
 	return 1;
 }
 
@@ -1175,7 +1170,7 @@ modrm(Instr *ip, uchar c)
 }
 
 static Optable *
-mkinstr(Instr *ip, ulong pc)
+mkinstr(Instr *ip, uvlong pc)
 {
 	int i, n;
 	uchar c;
@@ -1215,7 +1210,7 @@ badop:
 			if (igetc(ip, &c) < 0)
 				return 0;
 			if (c&0x80)
-				ip->imm = c|0xffffff00;
+				ip->imm = (uvlong)(vlong)(s32)(c|0xffffff00);
 			else
 				ip->imm = c&0xff;
 			ip->jumptype = Jbs;
@@ -1464,7 +1459,7 @@ plocal(Instr *ip)
 
 	offset = ip->disp;
 
-	bprint(ip, "%lux(SP)", offset);
+	bprint(ip, "%llux(SP)", (uvlong)(vlong)offset);
 }
 
 static void
@@ -1482,7 +1477,7 @@ pea(Instr *ip)
 	if (ip->asize == 'E' && ip->base == SP)
 		plocal(ip);
 	else {
-		bprint(ip,"%lux", ip->disp);
+		bprint(ip,"%llux", ip->disp);
 		if (ip->base >= 0)
 			bprint(ip,"(%s%s)", ANAME(ip), reg[ip->base]);
 	}
@@ -1491,9 +1486,9 @@ pea(Instr *ip)
 }
 
 static void
-immediate(Instr *ip, long val)
+immediate(Instr *ip, uvlong val)
 {
-	bprint(ip, "%lux", val);
+	bprint(ip, "%llux", val);
 }
 
 static void
@@ -1551,7 +1546,7 @@ prinstr(Instr *ip, char *fmt)
 				bprint(ip, "CBW");
 			break;
 		case 'd':
-			bprint(ip,"%lux:%lux",ip->seg,ip->disp);
+			bprint(ip,"%ux:%llux",(uint)(ushort)ip->seg,ip->disp);
 			break;
 		case 'e':
 			pea(ip);
@@ -1589,7 +1584,7 @@ prinstr(Instr *ip, char *fmt)
 }
 
 int
-i386inst(ulong pc, char modifier, char *buf, int n)
+i386inst(uvlong pc, char modifier, char *buf, int n)
 {
 	Instr	instr;
 	Optable *op;
@@ -1607,7 +1602,7 @@ i386inst(ulong pc, char modifier, char *buf, int n)
 }
 
 int
-i386das(ulong pc, char *buf, int n)
+i386das(uvlong pc, char *buf, int n)
 {
 	Instr	instr;
 	int i;
@@ -1626,7 +1621,7 @@ i386das(ulong pc, char *buf, int n)
 }
 
 int
-i386instlen(ulong pc)
+i386instlen(uvlong pc)
 {
 	Instr i;
 

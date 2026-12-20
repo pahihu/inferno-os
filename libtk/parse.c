@@ -3,7 +3,7 @@
 #include "draw.h"
 #include "tk.h"
 
-#define	O(t, e)		((long)(&((t*)0)->e))
+#define	O(t, e)		((int)offsetof(t, e))
 
 static char* pdist(TkTop*, TkOption*, void*, char**, char*, char*);
 static char* pstab(TkTop*, TkOption*, void*, char**, char*, char*);
