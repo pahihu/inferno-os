@@ -432,6 +432,18 @@ Loader_compile(void *a)
 		kwerrstr("compiled module");
 		return;
 	}
+#ifdef HOSTED_HYBRID_JIT
+	/* The hybrid compiler preserves Dis text and all existing Modlinks.
+	 * An explicit request overrides the automatic compilation hint. */
+	if(cflag || f->flag){
+		if(!hostjitcompile(m) || m->jit == nil){
+			kwerrstr("native JIT unavailable for module");
+			return;
+		}
+	}
+	*f->ret = 0;
+	return;
+#else
 	*f->ret = 0;
 	m->origmp = f->mp->MP;
 	if(cflag || f->flag)
@@ -441,4 +453,5 @@ Loader_compile(void *a)
 	} else
 		*f->ret = -1;
 	m->origmp = H;
+#endif
 }

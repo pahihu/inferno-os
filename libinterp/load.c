@@ -4,12 +4,18 @@
 #include "raise.h"
 #include <kernel.h>
 
+#define DP if(0){}else print
+#define DNP if(1){}else print
 #define	A(r)	*((Array**)(r))
 
 Module*	modules;
-int	dontcompile;
+#ifdef HOSTED_HYBRID_JIT
+int dontcompile = 1;
+#else
+int	dontcompile = 0; /* TODO compiler is broken on amd64 atleast */
+#endif
 
-static int
+static s32
 operand(uchar **p)
 {
 	int c;
@@ -42,10 +48,10 @@ operand(uchar **p)
 	return 0;	
 }
 
-static ulong
+static s32
 disw(uchar **p)
 {
-	ulong v;
+	s32 v;
 	uchar *c;
 
 	c = *p;
@@ -58,10 +64,12 @@ disw(uchar **p)
 }
 
 double
-canontod(ulong v[2])
+canontod(u32 v[2])
 {
-	union { double d; unsigned long ul[2]; } a;
+	union { double d; u32 ul[2]; } a;
+	/*print("| 0 0x%ux 1 0x%ux |", v[0], v[1]);*/
 	a.d = 1.;
+	/*print(".");*/
 	if(a.ul[0]) {
 		a.ul[0] = v[0];
 		a.ul[1] = v[1];
@@ -70,6 +78,7 @@ canontod(ulong v[2])
 		a.ul[1] = v[0];
 		a.ul[0] = v[1];
 	}
+	/*print(",");*/
 	return a.d;
 }
 
@@ -118,14 +127,39 @@ brpatch(Inst *ip, Module *m)
 	case ISPAWN:
 		if(ip->d.imm < 0 || ip->d.imm >= m->nprog)
 			return 0;
-		ip->d.imm = (WORD)&m->prog[ip->d.imm];
+		ip->d.imm = (intptr)&m->prog[ip->d.imm];
 		break;
 	}
 	return 1;
 }
 
+void
+asmstring(intptr offset, uchar* absoluteoffset, String* stored, int len, uchar *s)
+{
+	uchar *se;
+	int c;
+
+	USED(offset);
+	DNP("\tstring\t@mp+%zd=0x%p,len %d at 0x%p:\"", offset, absoluteoffset, len, stored);
+	se = s + len;
+	for(; s < se; s++){
+		c = *s;
+		if(c == '\n')
+			DNP("\\n");
+		else if(c == '\0')
+			DNP("\\z");
+		else if(c == '"')
+			DNP("\\\"");
+		else if(c == '\\')
+			DNP("\\\\");
+		else
+			DNP("%c", c);
+	}
+	DNP("\"\n");
+}
+
 Module*
-parsemod(char *path, uchar *code, ulong length, Dir *dir)
+parsemod(char *path, uchar *code, u32 length, Dir *dir)
 {
 	Heap *h;
 	Inst *ip;
@@ -133,13 +167,15 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 	String *s;
 	Module *m;
 	Array *ary;
-	ulong ul[2];
+	u32 ul[2];
 	WORD lo, hi;
-	int lsize, id, v, entry, entryt, tnp, tsz, siglen;
-	int de, pc, i, n, isize, dsize, hsize, dasp;
-	uchar *mod, sm, *istream, **isp, *si, *addr, *dastack[DADEPTH];
+	int lsize, id, tnp, tsz, siglen;
+	int de, isize, dsize, hsize, dasp;
+	uchar *mod, sm, *istream, **isp, *si, *addr, *dastack[DADEPTH], *e, *b;
 	Link *l;
+	intptr i, n, v, pc, entry, entryt;
 
+	DNP("\tsource\t\"%s\"\n", path);
 	istream = code;
 	isp = &istream;
 
@@ -193,6 +229,9 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 		goto bad;
 	}
 
+	DNP("parsemod before instructions isize %d dsize %d hsize %d"
+		" lsize %d entry 0x%zx entryt 0x%zx sizeof(Inst) %d\n",
+		isize, dsize, hsize, lsize, entry, entryt, sizeof(Inst));
 	m->nprog = isize;
 	m->prog = mallocz(isize*sizeof(Inst), 0);
 	if(m->prog == nil) {
@@ -201,7 +240,6 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 	}
 
 	m->ref = 1;
-
 	ip = m->prog;
 	for(i = 0; i < isize; i++) {
 		ip->op = *istream++;
@@ -246,9 +284,13 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 			ip->d.i.s = operand(isp);
 			break;
 		}
+		if(i % 10 == 0)
+			DNP("#%p\n", ip);
+		DNP("	%d %zd %D\n", i, (intptr)ip, ip);
 		ip++;		
 	}
 
+	DNP("\tentry\t0,%d\n",hsize);
 	m->ntype = hsize;
 	m->type = malloc(hsize*sizeof(Type*));
 	if(m->type == nil) {
@@ -272,6 +314,11 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 			kwerrstr(exNomem);
 			goto bad;
 		}
+		DNP("\tdesc\t$%d 0x%p has 0x%p of size %d nptrs %d:\"",
+			id, m->type+id, pt, tsz, tnp);
+		for(e = istream; e < istream+tnp; e++)
+			DNP("%.2x", *e);
+		DNP("\"\n");
 		istream += tnp;
 		m->type[id] = pt;
 	}
@@ -284,9 +331,12 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 		}
 		h = heapz(pt);
 		m->origmp = H2D(uchar*, h);
+		DNP("\tm->origmp 0x%p belongs to heap at 0x%p, uses type at 0x%p\n",
+			m->origmp, h, pt);
 	}
 	addr = m->origmp;
 	dasp = 0;
+	DNP("\tvar\t@mp, size %d\n", dsize);
 	for(;;) {
 		sm = *istream++;
 		if(sm == 0)
@@ -302,43 +352,67 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 			goto bad;
 		case DEFS:
 			s = c2string((char*)istream, n);
+			asmstring(v, si, s, n, istream);
 			istream += n;
 			*(String**)si = s;
 			break;
 		case DEFB:
-			for(i = 0; i < n; i++)
+			DNP("\tbyte\t@mp+%d", v);
+			for(i = 0; i < n; i++){
+				DNP(",%d", *istream & 0xff);
 				*si++ = *istream++;
+			}
+			DNP(" n=%d\n", n);
 			break;
 		case DEFW:
+			DNP("\tword\t@mp+%d len %d:", v, n);
 			for(i = 0; i < n; i++) {
 				*(WORD*)si = disw(isp);
+				DNP(" 0x%zx", *(WORD*)si);
 				si += sizeof(WORD);
 			}
+			DNP("\n");
 			break;
 		case DEFL:
+			DNP("\tlong\t@mp+%d", v);
 			for(i = 0; i < n; i++) {
 				hi = disw(isp);
 				lo = disw(isp);
-				*(LONG*)si = (LONG)hi << 32 | (LONG)(ulong)lo;
+				*(LONG*)si = (LONG)hi << 32 | (LONG)(u32)lo;
+				DNP(",%lld 0x%zx", *(LONG*)si, *(LONG*)si);
 				si += sizeof(LONG);
 			}
+			DNP("\n");
 			break;
 		case DEFF:
+			DNP("\treal\t@mp+%d", v);
 			for(i = 0; i < n; i++) {
+				DNP(" raw: ");
+				for(int j = 0; j<8; j++){
+					DNP(" 0x%x", ((u8*)isp)[j]);
+				}
 				ul[0] = disw(isp);
 				ul[1] = disw(isp);
+				/*print("canontod ul[0] 0x%x ul[1] 0x%x ", ul[0], ul[1]);*/
 				*(REAL*)si = canontod(ul);
+				/*DNP("__");
+				DNP(",%g", *(REAL*)si);
+				DNP("--");*/
 				si += sizeof(REAL);
 			}
+			DNP("\n");
 			break;
 		case DEFA:			/* Array */
+			DNP("\tarray\t@mp+%d", v);
 			v = disw(isp);
 			if(v < 0 || v > m->ntype) {
 				kwerrstr("bad array type");
 				goto bad;
 			}
+			DNP(",$%d", v);
 			pt = m->type[v];
 			v = disw(isp);
+			DNP(",%d", v);
 			h = nheap(sizeof(Array)+(pt->size*v));
 			h->t = &Tarray;
 			h->t->ref++;
@@ -348,6 +422,12 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 			ary->root = H;
 			ary->data = (uchar*)ary+sizeof(Array);
 			memset((void*)ary->data, 0, pt->size*v);
+			for(i=(intptr)ary->data;
+				i < v;
+				i++){
+				DNP(",%d",*(uchar*)(i+ary));
+			}
+			DNP("\n");
 			initarray(pt, ary);
 			A(si) = ary;
 			break;			
@@ -357,6 +437,7 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 				kwerrstr("ind not array");
 				goto bad;
 			}
+			DNP("\tindir\t@mp+%d", v);
 			v = disw(isp);
 			if(v > ary->len || v < 0 || dasp >= DADEPTH) {
 				kwerrstr("array init range");
@@ -364,16 +445,24 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 			}
 			dastack[dasp++] = addr;
 			addr = ary->data+v*ary->t->size;
+			DNP(",%d,%zd 0x%zx\n",
+				v, (intptr)ary->data+v*ary->t->size,
+				(intptr)ary->data+v*ary->t->size);
 			break;
 		case DAPOP:
 			if(dasp == 0) {
 				kwerrstr("pop range");
 				goto bad;
 			}
+			DNP("\tapop\n");
 			addr = dastack[--dasp];
 			break;
 		}
 	}
+	/*DNP("		Initialized origmp\n");
+	for(int i = 0; i < m->type[0]->size/(sizeof(intptr)); i++){
+		DNP("\t\t0x%p\t%zx\n", (intptr*)m->origmp+i, *((intptr*) m->origmp+i));
+	}*/
 	mod = istream;
 	if(memchr(mod, 0, 128) == 0) {
 		kwerrstr("bad module name");
@@ -384,6 +473,7 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 		kwerrstr(exNomem);
 		goto bad;
 	}
+	DNP("\tmodule\t%s\n", m->name);
 	while(*istream++)
 		;
 
@@ -400,6 +490,20 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 		if(de != -1)
 			pt = m->type[de];
 		mlink(m, l, istream, v, pc, pt);
+		if(de != -1){
+			DNP("\tlink\tidx %d, type %d size %d np %d ",
+				i, de, pt->size, pt->np);
+			if(pt->np > 0){
+				DNP("map");
+				for(b = pt->map; b < pt->map+pt->np; b++)
+					DNP(" %.2x", *b);
+				DNP(" ");
+			}
+			DNP(", pc %zd, sig 0x%ux,\"%s\"\n",
+				pc, v, (char*)istream);
+		}else
+			DNP("\tlink\tidx %d type %d, pc %zd, sig 0x%ux,\"%s\"\n",
+				i, de, pc, v, (char*)istream);
 		while(*istream++)
 			;
 	}
@@ -420,8 +524,11 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 			kwerrstr(exNomem);
 			goto bad;
 		}
+		DNP("\tldts\t@ldt,%d\n", nl);
 		for(i = 0; i < nl; i++, i2++){
 			n = operand(isp);
+			DNP("\text\t@ldts+%d,%d,%zd\n",
+				i, n, (intptr)i2-(intptr)m->ldt);
 			i1 = *i2 = (Import*)malloc((n+1)*sizeof(Import));
 			if(i1 == nil){
 				kwerrstr(exNomem);
@@ -434,6 +541,9 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 					kwerrstr(exNomem);
 					goto bad;
 				}
+				DNP("\text\t@ldt+%zd,idx %d, sig 0x%ux,\"%s\"\n",
+					(intptr)i1-(intptr)m->ldt,
+					j, i1->sig, (char*)istream);
 				while(*istream++)
 					;
 			}
@@ -442,7 +552,7 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 	}
 
 	if(m->rt & HASEXCEPT){
-		int j, nh;
+		s32 j, nh, descid;
 		Handler *h;
 		Except *e;
 
@@ -452,15 +562,18 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 			kwerrstr(exNomem);
 			goto bad;
 		}
+		DNP("\texceptions\t%d\n", nh);
 		h = m->htab;
 		for(i = 0; i < nh; i++, h++){
 			h->eoff = operand(isp);
 			h->pc1 = operand(isp);
 			h->pc2 = operand(isp);
-			n = operand(isp);
-			if(n != -1)
-				h->t = m->type[n];
-			n = operand(isp);
+			descid = operand(isp);
+			/* -1 means no locals need clearing when the handler runs. */
+			h->t = nil;
+			if(descid != -1)
+				h->t = m->type[descid];
+			n = operand(isp); /* no of labels */
 			h->ne = n>>16;
 			n &= 0xffff;
 			h->etab = malloc((n+1)*sizeof(Except));
@@ -469,6 +582,10 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 				goto bad;
 			}
 			e = h->etab;
+			DNP("\texception\t%d: offset %zd pc1 %zd pc2 %zd"
+				" desc %d nlab %d ne %zd\n",
+				i, h->eoff, h->pc1, h->pc2,
+				descid, n, h->ne);
 			for(j = 0; j < n; j++, e++){
 				e->s = strdup((char*)istream);
 				if(e->s == nil){
@@ -478,37 +595,52 @@ parsemod(char *path, uchar *code, ulong length, Dir *dir)
 				while(*istream++)
 					;
 				e->pc = operand(isp);
+				DNP("\texctab\t\"%s\", %zd\n", e->s, e->pc);
 			}
 			e->s = nil;
 			e->pc = operand(isp);
+			DNP("\texctab\t*, %zd\n", e->pc);
 		}
 		istream++;
 	}
 
 	m->entryt = nil;
 	m->entry = m->prog;
-	if((ulong)entry < isize && (ulong)entryt < hsize) {
+	if(entry < isize && entryt < hsize) {
 		m->entry = &m->prog[entry];
 		m->entryt = m->type[entryt];
 	}
 
+#ifdef HOSTED_HYBRID_JIT
+	/* A required module must obtain native code, even when automatic
+	 * compilation is off. DONTCOMPILE suppresses automatic JIT only. */
+	if(m->rt & MUSTCOMPILE){
+		if(!hostjitcompile(m) || m->jit == nil){
+			kwerrstr("native JIT required");
+			goto bad;
+		}
+	}else if(cflag && !(m->rt & DONTCOMPILE) && !hostjitcompile(m) && cflag > 1)
+		print(HOSTJIT_ARCH " JIT: %s using interpreter (code allocation failed)\n", m->name);
+#else
 	if(cflag) {
 		if((m->rt&DONTCOMPILE) == 0 && !dontcompile)
 			compile(m, isize, nil);
 	}
 	else
-	if(m->rt & MUSTCOMPILE && !dontcompile) {
-		if(compile(m, isize, nil) == 0) {
+	if(m->rt & MUSTCOMPILE) {
+		if(dontcompile || compile(m, isize, nil) == 0) {
 			kwerrstr("compiler required");
 			goto bad;
 		}
 	}
+#endif
 
 	m->path = strdup(path);
 	if(m->path == nil) {
 		kwerrstr(exNomem);
 		goto bad;
 	}
+	DNP("\tsource\t\"%s\"\n", m->path);
 	m->link = modules;
 	modules = m;
 
@@ -568,6 +700,9 @@ freemod(Module *m)
 		free(m->type);
 	}
 	free(m->name);
+#ifdef HOSTED_HYBRID_JIT
+	hostjitfree(m);
+#endif
 	free(m->prog);
 	free(m->path);
 	free(m->pctab);
@@ -610,10 +745,7 @@ unload(Module *m)
 		last = &mm->link;
 	}
 
-	if(m->rt == DYNMOD)
-		freedyncode(m);
-	else
-		destroy(m->origmp);
+	destroy(m->origmp);
 
 	destroylinks(m);
 

@@ -6,11 +6,10 @@
 #include	"runt.h"
 
 extern	Pool*	imagmem;
-extern void	(*memmonitor)(int, ulong, ulong, ulong);
 
 static void	cpxec(Prog *);
 static void memprof(int, void*, ulong);
-static void memprofmi(int, ulong, ulong, ulong);
+static Memmonitor memprofmi;
 
 extern	Inst*	pc2dispc(Inst*, Module*);
 
@@ -332,7 +331,7 @@ profclose(Chan *c)
 static long
 profread(Chan *c, void *va, long n, vlong offset)
 {
-	int i;
+	intptr i;
 	Record *r;
 	char *a = va;
 
@@ -349,7 +348,7 @@ profread(Chan *c, void *va, long n, vlong offset)
 	case Qpath:
 		return readstr(offset, va, n, r->path);
 	case Qhist:
-		i = (int)c->aux;
+		i = (intptr)c->aux;
 		while(i < r->size && r->bucket[i] == 0)
 			i++;
 		if(i >= r->size)
@@ -370,7 +369,7 @@ profwrite(Chan *c, void *va, long n, vlong offset)
 	int i;
 	char *a = va;
 	char buf[128], *fields[128];
-	void	(*f)(int, ulong, ulong, ulong);
+	Memmonitor *f;
 
 	USED(va);
 	USED(n);
@@ -544,7 +543,7 @@ static Record*
 mlook(Module *m, int limbo, int vm, int scale, int origin)
 {
 	Record *r;
-	void	(*f)(int, ulong, ulong, ulong);
+	Memmonitor *f;
 
 	if(limbo)
 		m = limbomodule();
@@ -709,15 +708,15 @@ memprof(int c, void *v, ulong n)
 			j = msize(v);
 		}
 		else{
-			((ulong*)v)[1] = k;
-			j = poolmsize(imagmem, v)-sizeof(ulong);
+			setmalloctag(v, k);
+			j = poolmsize(imagmem, v)-2*sizeof(uintptr);
 		}
 	}
 	else{
 		if(c == Mmfree)
 			k = getmalloctag(v);
 		else if(c == Mifree)
-			k = ((ulong*)v)[1];
+			k = getmalloctag(v);
 		else
 			k = h->hprof;
 		if((r = getrec(k>>24)) == nil){
@@ -728,7 +727,7 @@ memprof(int c, void *v, ulong n)
 		if(c == Mmfree)
 			j = msize(v);
 		else if(c == Mifree)
-			j = poolmsize(imagmem, v)-sizeof(ulong);
+			j = poolmsize(imagmem, v)-2*sizeof(uintptr);
 		else
 			j = hmsize(h)-sizeof(Heap);
 		j = -j;
@@ -766,9 +765,10 @@ memprof(int c, void *v, ulong n)
 
 /* main and image memory */
 static void
-memprofmi(int c, ulong pc, ulong v, ulong n)
+memprofmi(int c, uintptr pc, void *v, uintptr n)
 {
 	USED(pc);
+	USED(n);
 
 	if(c&2){
 		if(!(mprofiler&Mimage))
@@ -794,7 +794,7 @@ memprofmi(int c, ulong pc, ulong v, ulong n)
 	default:
 		print("bad profile code %d\n", c);
 	}
-	memprof(c, (void*)v, n);
+	memprof(c, v, 0);
 }
 
 Dev profdevtab = {

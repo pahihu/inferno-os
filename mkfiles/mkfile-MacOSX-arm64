@@ -1,0 +1,18 @@
+TARGMODEL=Posix
+TARGSHTYPE=sh
+CPUS=arm64
+O=o
+OS=o
+AR=ar
+ARFLAGS=rvs
+AS=cc -arch arm64 -c
+CC=cc -arch arm64 -std=gnu11 -c
+CFLAGS=-g -O1 -fno-strict-aliasing -fno-common -Wno-deprecated-declarations -I$ROOT/MacOSX/arm64/include -I$ROOT/include -DMACOSX_ARM64 -D_DARWIN_C_SOURCE
+LD=cc -arch arm64
+LDFLAGS=
+SYSLIBS=-lm
+YACC=iyacc
+YFLAGS=-d
+
+# The Darwin hybrid JIT is linked only into libinterp.
+JITFILES=jit-hosted.$O

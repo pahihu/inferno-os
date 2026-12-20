@@ -43,14 +43,14 @@ Memimage *memopaque;
 
 int	_ifmt(Fmt*);
 
-void
+s32
 memimageinit(void)
 {
 	static int didinit = 0;
 	char *n;
 
 	if(didinit)
-		return;
+		return 0;
 
 	didinit = 1;
 
@@ -74,20 +74,23 @@ memimageinit(void)
 	memzeros->clipr = Rect(-0x3FFFFFF, -0x3FFFFFF, 0x3FFFFFF, 0x3FFFFFF);
 	*byteaddr(memzeros, ZP) = 0;
 
-	if(memones == nil || memzeros == nil)
+	if(memones == nil || memzeros == nil){
 		assert(0 /*cannot initialize memimage library */);	/* RSC BUG */
+		return -1;
+	}
 
 	memwhite = memones;
 	memblack = memzeros;
 	memopaque = memones;
 	memtransparent = memzeros;
+	return 0;
 }
 
-static ulong imgtorgba(Memimage*, ulong);
-static ulong rgbatoimg(Memimage*, ulong);
-static ulong pixelbits(Memimage*, Point);
+static u32 imgtorgba(Memimage*, u32);
+static u32 rgbatoimg(Memimage*, u32);
+static u32 pixelbits(Memimage*, Point);
 
-#define DBG if(0)
+#define DDBG if(drawdebug)
 void
 memimagedraw(Memimage *dst, Rectangle r, Memimage *src, Point p0, Memimage *mask, Point p1, int op)
 {
@@ -96,17 +99,18 @@ memimagedraw(Memimage *dst, Rectangle r, Memimage *src, Point p0, Memimage *mask
 	if(mask == nil)
 		mask = memopaque;
 
-DBG	print("memimagedraw %p/%luX %R @ %p %p/%luX %P %p/%luX %P... ", dst, dst->chan, r, dst->data->bdata, src, src->chan, p0, mask, mask->chan, p1);
+DDBG	print("memimagedraw %p/%uX %R @ %p %p/%uX %P %p/%uX %P... ",
+		dst, dst->chan, r, dst->data->bdata, src, src->chan, p0, mask, mask->chan, p1);
 
 	if(drawclip(dst, &r, src, &p0, mask, &p1, &par.sr, &par.mr) == 0){
-//		if(drawdebug)
-//			iprint("empty clipped rectangle\n");
+		if(drawdebug)
+			iprint("empty clipped rectangle\n");
 		return;
 	}
 
 	if(op < Clear || op > SoverD){
-//		if(drawdebug)
-//			iprint("op out of range: %d\n", op);
+		if(drawdebug)
+			iprint("op out of range: %d\n", op);
 		return;
 	}
 
@@ -127,7 +131,7 @@ DBG	print("memimagedraw %p/%luX %R @ %p %p/%luX %P %p/%luX %P... ", dst, dst->ch
 			par.srgba = imgtorgba(src, par.sval);
 			par.sdval = rgbatoimg(dst, par.srgba);
 			if((par.srgba&0xFF) == 0 && (op&DoutS)){
-//				if (drawdebug) iprint("fill with transparent source\n");
+				if (drawdebug) iprint("fill with transparent source\n");
 				return;	/* no-op successfully handled */
 			}
 		}
@@ -138,7 +142,7 @@ DBG	print("memimagedraw %p/%luX %R @ %p %p/%luX %P %p/%luX %P... ", dst, dst->ch
 		if(Dx(mask->r)==1 && Dy(mask->r)==1){
 			par.mval = pixelbits(mask, mask->r.min);
 			if(par.mval == 0 && (op&DoutS)){
-//				if(drawdebug) iprint("fill with zero mask\n");
+				if(drawdebug) iprint("fill with zero mask\n");
 				return;	/* no-op successfully handled */
 			}
 			par.state |= Simplemask;
@@ -148,9 +152,9 @@ DBG	print("memimagedraw %p/%luX %R @ %p %p/%luX %P %p/%luX %P... ", dst, dst->ch
 		}
 	}
 
-//	if(drawdebug)
-//		iprint("dr %R sr %R mr %R...", r, par.sr, par.mr);
-DBG print("draw dr %R sr %R mr %R %lux\n", r, par.sr, par.mr, par.state);
+	if(drawdebug)
+		iprint("dr %R sr %R mr %R...", r, par.sr, par.mr);
+DDBG print("draw dr %R sr %R mr %R %ux\n", r, par.sr, par.mr, par.state);
 
 	/*
 	 * Now that we've clipped the parameters down to be consistent, we 
@@ -164,19 +168,19 @@ DBG print("draw dr %R sr %R mr %R %lux\n", r, par.sr, par.mr, par.state);
 	 * which checks to see if there is anything it can help with.
 	 * There could be an if around this checking to see if dst is in video memory.
 	 */
-DBG print("test hwdraw\n");
+DDBG print("test hwdraw\n");
 	if(hwdraw(&par)){
-//if(drawdebug) iprint("hw handled\n");
-DBG print("hwdraw handled\n");
+if(drawdebug) iprint("hw handled\n");
+DDBG print("hwdraw handled\n");
 		return;
 	}
 	/*
 	 * Optimizations using memmove and memset.
 	 */
-DBG print("test memoptdraw\n");
+DDBG print("test memoptdraw\n");
 	if(memoptdraw(&par)){
-//if(drawdebug) iprint("memopt handled\n");
-DBG print("memopt handled\n");
+if(drawdebug) iprint("memopt handled\n");
+DDBG print("memopt handled\n");
 		return;
 	}
 
@@ -184,22 +188,21 @@ DBG print("memopt handled\n");
 	 * Character drawing.
 	 * Solid source color being painted through a boolean mask onto a high res image.
 	 */
-DBG print("test chardraw\n");
+DDBG print("test chardraw\n");
 	if(chardraw(&par)){
-//if(drawdebug) iprint("chardraw handled\n");
-DBG print("chardraw handled\n");
+if(drawdebug) iprint("chardraw handled\n");
+DDBG print("chardraw handled\n");
 		return;
 	}
 
 	/*
 	 * General calculation-laden case that does alpha for each pixel.
 	 */
-DBG print("do alphadraw\n");
+DDBG print("do alphadraw\n");
 	alphadraw(&par);
-//if(drawdebug) iprint("alphadraw handled\n");
-DBG print("alphadraw handled\n");
+if(drawdebug) iprint("alphadraw handled\n");
+DDBG print("alphadraw handled\n");
 }
-#undef DBG
 
 /*
  * Clip the destination rectangle further based on the properties of the 
@@ -222,8 +225,10 @@ drawclip(Memimage *dst, Rectangle *r, Memimage *src, Point *p0, Memimage *mask, 
 	splitcoords = (p0->x!=p1->x) || (p0->y!=p1->y);
 	/* clip to destination */
 	rmin = r->min;
-	if(!rectclip(r, dst->r) || !rectclip(r, dst->clipr))
+	if(!rectclip(r, dst->r) || !rectclip(r, dst->clipr)){
+		DDBG print("drawclip: !rectclip(r, dst->r) || !rectclip(r, dst->clipr)\n");
 		return 0;
+	}
 	/* move mask point */
 	p1->x += r->min.x-rmin.x;
 	p1->y += r->min.y-rmin.y;
@@ -235,10 +240,15 @@ drawclip(Memimage *dst, Rectangle *r, Memimage *src, Point *p0, Memimage *mask, 
 	sr->max.x = p0->x+Dx(*r);
 	sr->max.y = p0->y+Dy(*r);
 	/* sr is r in source coordinates; clip to source */
-	if(!(src->flags&Frepl) && !rectclip(sr, src->r))
+	if(!(src->flags&Frepl) && !rectclip(sr, src->r)){
+		DDBG print("drawclip: !(src->flags&Frepl) && !rectclip(sr, src->r)\n");
 		return 0;
-	if(!rectclip(sr, src->clipr))
+	}
+	if(!rectclip(sr, src->clipr)){
+		DDBG print("drawclip: sr %R src->clipr %R\n\t!rectclip(sr, src->clipr)\n",
+			*sr, src->clipr);
 		return 0;
+	}
 	/* compute and clip rectangle in mask */
 	if(splitcoords){
 		/* move mask point with source */
@@ -249,10 +259,14 @@ drawclip(Memimage *dst, Rectangle *r, Memimage *src, Point *p0, Memimage *mask, 
 		mr->max.y = p1->y+Dy(*sr);
 		omr = *mr;
 		/* mr is now rectangle in mask; clip it */
-		if(!(mask->flags&Frepl) && !rectclip(mr, mask->r))
+		if(!(mask->flags&Frepl) && !rectclip(mr, mask->r)){
+			DDBG print("drawclip: !(mask->flags&Frepl) && !rectclip(mr, mask->r)\n");
 			return 0;
-		if(!rectclip(mr, mask->clipr))
+		}
+		if(!rectclip(mr, mask->clipr)){
+			DDBG print("drawclip: !rectclip(mr, mask->clipr)\n");
 			return 0;
+		}
 		/* reflect any clips back to source */
 		sr->min.x += mr->min.x-omr.min.x;
 		sr->min.y += mr->min.y-omr.min.y;
@@ -260,10 +274,14 @@ drawclip(Memimage *dst, Rectangle *r, Memimage *src, Point *p0, Memimage *mask, 
 		sr->max.y += mr->max.y-omr.max.y;
 		*p1 = mr->min;
 	}else{
-		if(!(mask->flags&Frepl) && !rectclip(sr, mask->r))
+		if(!(mask->flags&Frepl) && !rectclip(sr, mask->r)){
+			DDBG print("drawclip: !(mask->flags&Frepl) && !rectclip(mr, mask->r)\n");
 			return 0;
-		if(!rectclip(sr, mask->clipr))
+		}
+		if(!rectclip(sr, mask->clipr)){
+			DDBG print("drawclip: !rectclip(mr, mask->clipr)\n");
 			return 0;
+		}
 		*p1 = sr->min;
 	}
 
@@ -300,6 +318,7 @@ drawclip(Memimage *dst, Rectangle *r, Memimage *src, Point *p0, Memimage *mask, 
 
 	return 1;
 }
+#undef DDBG
 
 /*
  * Conversion tables.
@@ -369,7 +388,7 @@ struct Buffer {
 	uchar	*blu;
 	uchar	*alpha;
 	uchar	*grey;
-	ulong	*rgba;
+	u32	*rgba;
 	int	delta;	/* number of bytes to add to pointer to get next pixel to the right */
 
 	/* used by boolcalc* for mask data */
@@ -411,7 +430,7 @@ struct Param {
 
 	int	replcache;	/* if set, cache buffers */
 	Buffer	bcache[MAXBCACHE];
-	ulong	bfilled;
+	u32	bfilled;
 	uchar	*bufbase;
 	int	bufoff;
 	int	bufdelta;
@@ -514,7 +533,7 @@ getparam(Param *p, Memimage *img, Rectangle r, int convgrey, int needbuf, int *n
 	p->bytey0s = byteaddr(img, Pt(img->r.min.x, img->r.min.y));
 	p->bytermin = byteaddr(img, Pt(r.min.x, img->r.min.y));
 	p->bytey0e = byteaddr(img, Pt(img->r.max.x, img->r.min.y));
-	p->bwidth = sizeof(ulong)*img->width;
+	p->bwidth = sizeof(u32)*img->width;
 
 	assert(p->bytey0s <= p->bytermin && p->bytermin <= p->bytey0e);
 
@@ -593,7 +612,7 @@ dumpbuf(char *s, Buffer b, int n)
  * the calculator, and that buffer is passed to a function to write it to the destination.
  * If the buffer is already pointing at the destination, the writing function is a no-op.
  */
-#define DBG if(0)
+#define DDBG if(0)
 static int
 alphadraw(Memdrawparam *par)
 {
@@ -657,9 +676,9 @@ alphadraw(Memdrawparam *par)
 	 * but it avoids a fair amount of code duplication to make this a case here
 	 * rather than have a separate booldraw.
 	 */
-//if(drawdebug) iprint("flag %lud mchan %lux=?%x dd %d\n", src->flags&Falpha, mask->chan, GREY1, dst->depth);
+if(drawdebug) iprint("flag %ud mchan %ux=?%x dd %d\n", src->flags&Falpha, mask->chan, GREY1, dst->depth);
 	if(!(src->flags&Falpha) && mask->chan == GREY1 && dst->depth >= 8 && op == SoverD){
-//if(drawdebug) iprint("boolcopy...");
+if(drawdebug) iprint("boolcopy...");
 		rdsrc = convfn(dst, &z->dpar, src, &z->spar, &ndrawbuf);
 		rddst = readptr;
 		rdmask = readfn(mask);
@@ -670,6 +689,7 @@ alphadraw(Memdrawparam *par)
 		rdsrc = readfn(src);
 		rddst = readfn(dst);
 		wrdst = writefn(dst);
+if(drawdebug) iprint("alphacalc op %d\n", op);
 		calc = alphacalc[op];
 
 		/*
@@ -692,13 +712,17 @@ alphadraw(Memdrawparam *par)
 			 * When there's no alpha involved and the mask is boolean,
 			 * we can avoid all the division and multiplication.
 			 */
-			if(mask->chan == GREY1 && !(src->flags&Falpha))
+			if(mask->chan == GREY1 && !(src->flags&Falpha)){
+if(drawdebug) iprint("boolcalc op %d\n", op);
 				calc = boolcalc[op];
-			else if(op == SoverD && !(src->flags&Falpha))
+			}else if(op == SoverD && !(src->flags&Falpha)){
+if(drawdebug) iprint("alphacalcS\n");
 				calc = alphacalcS;
+			}
 		}
 	}
 
+if(drawdebug) iprint("after if\n");
 	/*
 	 * If the image has a small enough repl rectangle,
 	 * we can just read each line once and cache them.
@@ -721,6 +745,7 @@ alphadraw(Memdrawparam *par)
 		z->n = ndrawbuf;
 	}
 	drawbuf = z->p;
+if(drawdebug) iprint("after drawbuf\n");
 
 	/*
 	 * Before we were saving only offsets from drawbuf in the parameter
@@ -739,6 +764,7 @@ alphadraw(Memdrawparam *par)
 		starty = dy-1;
 		endy = -1;
 	}
+if(drawdebug) iprint("before srcy\n");
 
 	/*
 	 * srcy, masky, and dsty are offsets from the top of their
@@ -753,29 +779,33 @@ alphadraw(Memdrawparam *par)
 	assert(0 <= masky && masky < Dy(mask->r));
 	assert(0 <= dsty && dsty < Dy(dst->r));
 
+if(drawdebug) iprint("before for y=starty\n");
 	for(y=starty; y!=endy; y+=dir, srcy+=dir, masky+=dir, dsty+=dir){
+if(drawdebug) iprint("\ty=%d ", y);
 		clipy(src, &srcy);
 		clipy(dst, &dsty);
 		clipy(mask, &masky);
 
 		bsrc = rdsrc(&z->spar, z->spar.bufbase, srcy);
-DBG print("[");
+DDBG print("[");
 		bmask = rdmask(&z->mpar, z->mpar.bufbase, masky);
-DBG print("]\n");
+DDBG print("]\n");
 		bdst = rddst(&z->dpar, z->dpar.bufbase, dsty);
 		if(op != Clear && (bsrc.delta != 4 || bdst.delta != 4 || src->chan != dst->chan))
 			bdst.rgba = nil;
-DBG		dumpbuf("src", bsrc, dx);
-DBG		dumpbuf("mask", bmask, dx);
-DBG		dumpbuf("dst", bdst, dx);
+DDBG		dumpbuf("src", bsrc, dx);
+DDBG		dumpbuf("mask", bmask, dx);
+DDBG		dumpbuf("dst", bdst, dx);
+		/* this is where the trapBUS error is springing from */
 		bdst = calc(bdst, bsrc, bmask, dx, isgrey, op);
 		wrdst(&z->dpar, z->dpar.bytermin+dsty*z->dpar.bwidth, bdst);
 	}
 
 	z->inuse = 0;
+if(drawdebug) iprint("alphadraw return 1\n");
 	return 1;
 }
-#undef DBG
+#undef DDBG
 
 static Buffer
 alphacalc0(Buffer bdst, Buffer b1, Buffer b2, int dx, int grey, int op)
@@ -794,7 +824,7 @@ alphacalc14(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 	Buffer obdst;
 	int fd, sadelta;
 	int i, sa, ma;
-	ulong s, t;
+	u32 s, t;
 
 	obdst = bdst;
 	sadelta = bsrc.alpha == &ones ? 0 : bsrc.delta;
@@ -845,7 +875,7 @@ alphacalc2810(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 	Buffer obdst;
 	int fs, sadelta;
 	int i, ma, da;
-	ulong s, t;
+	u32 s, t;
 
 	obdst = bdst;
 	sadelta = bsrc.alpha == &ones ? 0 : bsrc.delta;
@@ -898,7 +928,7 @@ alphacalc3679(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 	Buffer obdst;
 	int fs, fd, sadelta;
 	int i, sa, ma, da;
-	ulong s, t, q1, q2;
+	u32 s, t, q1, q2;
 
 	obdst = bdst;
 	sadelta = bsrc.alpha == &ones ? 0 : bsrc.delta;
@@ -972,7 +1002,7 @@ alphacalc11(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 	Buffer obdst;
 	int fd, sadelta;
 	int i, sa, ma;
-	ulong s, t, q1, q2;
+	u32 s, t, q1, q2;
 
 	USED(op);
 	obdst = bdst;
@@ -1065,12 +1095,16 @@ alphacalcS(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 	Buffer obdst;
 	int fd;
 	int i, ma;
-	ulong s, t;
+	u32 s, t;
 
+	// iprint("\t\talphacalcS");
 	USED(op);
 	obdst = bdst;
 
+	// iprint(" grey %d dx %d ", grey, dx);
 	for(i=0; i<dx; i++){
+		//if(i > dx-2)
+		//	iprint(" i %d ", i);
 		ma = *bmask.alpha;
 		fd = 255-ma;
 
@@ -1079,9 +1113,16 @@ alphacalcS(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 			bsrc.grey += bsrc.delta;
 			bdst.grey += bdst.delta;
 		}else{
+			/* if(i > dx-2){
+				iprint("ma %d *bsrc.red %d s %d fd %d *bdst.red %d t %d ",
+					ma, *bsrc.red, s, fd, *bdst.red, t);
+			} */
 			*bdst.red = MUL(ma, *bsrc.red, s)+MUL(fd, *bdst.red, t);
 			*bdst.grn = MUL(ma, *bsrc.grn, s)+MUL(fd, *bdst.grn, t);
 			*bdst.blu = MUL(ma, *bsrc.blu, s)+MUL(fd, *bdst.blu, t);
+			/* if(i > dx-2){
+				iprint("*%p %x ", bdst.red, *bdst.red);
+			} */
 			bsrc.red += bsrc.delta;
 			bsrc.blu += bsrc.delta;
 			bsrc.grn += bsrc.delta;
@@ -1090,11 +1131,13 @@ alphacalcS(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 			bdst.grn += bdst.delta;
 		}
 		if(bdst.alpha != &ones){
+			// iprint("alphacalcS != &ones\n");
 			*bdst.alpha = ma+MUL(fd, *bdst.alpha, t);
 			bdst.alpha += bdst.delta;
 		}
 		bmask.alpha += bmask.delta;
 	}
+	// iprint("\n");
 	return obdst;
 }
 
@@ -1138,7 +1181,7 @@ boolcalc236789(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int grey, int op)
 	Buffer obdst;
 	int fs, fd;
 	int i, ma, da, zero;
-	ulong s, t;
+	u32 s, t;
 
 	obdst = bdst;
 	zero = !(op&1);
@@ -1263,7 +1306,7 @@ greymaskread(Param *p, uchar *buf, int y)
 	return b;
 }
 
-#define DBG if(0)
+#define DDBG if(0)
 static Buffer
 readnbit(Param *p, uchar *buf, int y)
 {
@@ -1272,7 +1315,7 @@ readnbit(Param *p, uchar *buf, int y)
 	uchar *repl, *r, *w, *ow, bits;
 	int i, n, sh, depth, x, dx, npack, nbits;
 
-	b.rgba = (ulong*)buf;
+	b.rgba = (u32*)buf;
 	b.grey = w = buf;
 	b.red = b.blu = b.grn = w;
 	b.alpha = &ones;
@@ -1292,22 +1335,22 @@ readnbit(Param *p, uchar *buf, int y)
 		n = p->img->r.max.x - x;
 
 	r = p->bytermin + y*p->bwidth;
-DBG print("readnbit dx %d %p=%p+%d*%d, *r=%d fetch %d ", dx, r, p->bytermin, y, p->bwidth, *r, n);
+DDBG print("readnbit dx %d %p=%p+%d*%d, *r=%d fetch %d ", dx, r, p->bytermin, y, p->bwidth, *r, n);
 	bits = *r++;
 	nbits = 8;
 	if(i=x&(npack-1)){
-DBG print("throwaway %d...", i);
+DDBG print("throwaway %d...", i);
 		bits <<= depth*i;
 		nbits -= depth*i;
 	}
 	for(i=0; i<n; i++){
 		if(nbits == 0){
-DBG print("(%.2ux)...", *r);
+DDBG print("(%.2ux)...", *r);
 			bits = *r++;
 			nbits = 8;
 		}
 		*w++ = repl[bits>>sh];
-DBG print("bit %x...", repl[bits>>sh]);
+DDBG print("bit %x...", repl[bits>>sh]);
 		bits <<= depth;
 		nbits -= depth;
 	}
@@ -1324,24 +1367,24 @@ DBG print("bit %x...", repl[bits>>sh]);
 		n = p->r.min.x - x;
 
 	r = p->bytey0s + y*p->bwidth;
-DBG print("x=%d r=%p...", x, r);
+DDBG print("x=%d r=%p...", x, r);
 	bits = *r++;
 	nbits = 8;
 	if(i=x&(npack-1)){
 		bits <<= depth*i;
 		nbits -= depth*i;
 	}
-DBG print("nbits=%d...", nbits);
+DDBG print("nbits=%d...", nbits);
 	for(i=0; i<n; i++){
 		if(nbits == 0){
 			bits = *r++;
 			nbits = 8;
 		}
 		*w++ = repl[bits>>sh];
-DBG print("bit %x...", repl[bits>>sh]);
+DDBG print("bit %x...", repl[bits>>sh]);
 		bits <<= depth;
 		nbits -= depth;
-DBG print("bits %x nbits %d...", bits, nbits);
+DDBG print("bits %x nbits %d...", bits, nbits);
 	}
 	dx -= n;
 	if(dx == 0)
@@ -1355,14 +1398,14 @@ DBG print("bits %x nbits %d...", bits, nbits);
 
 	return b;
 }
-#undef DBG
+#undef DDBG
 
-#define DBG if(0)
+#define DDBG if(0)
 static void
 writenbit(Param *p, uchar *w, Buffer src)
 {
 	uchar *r;
-	ulong bits;
+	u32 bits;
 	int i, sh, depth, npack, nbits, x, ex;
 
 	assert(src.grey != nil && src.delta == 1);
@@ -1380,7 +1423,7 @@ writenbit(Param *p, uchar *w, Buffer src)
 
 	for(; x<ex; x++){
 		bits <<= depth;
-DBG print(" %x", *r);
+DDBG print(" %x", *r);
 		bits |= (*r++ >> sh);
 		nbits += depth;
 		if(nbits == 8){
@@ -1395,10 +1438,10 @@ DBG print(" %x", *r);
 		bits |= *w & ((1<<sh)-1);
 		*w = bits;
 	}
-DBG print("\n");
+DDBG print("\n");
 	return;
 }
-#undef DBG
+#undef DDBG
 
 static Buffer
 readcmap(Param *p, uchar *buf, int y)
@@ -1450,7 +1493,7 @@ readcmap(Param *p, uchar *buf, int y)
 		}
 	}
 
-	b.rgba = (ulong*)(buf-copyalpha);
+	b.rgba = (u32*)(buf-copyalpha);
 
 	if(convgrey){
 		b.grey = buf;
@@ -1484,7 +1527,7 @@ writecmap(Param *p, uchar *w, Buffer src)
 		*w++ = cmap[(*red>>4)*256+(*grn>>4)*16+(*blu>>4)];
 }
 
-#define DBG if(0)
+#define DDBG if(0)
 static Buffer
 readbyte(Param *p, uchar *buf, int y)
 {
@@ -1493,7 +1536,7 @@ readbyte(Param *p, uchar *buf, int y)
 	int dx, isgrey, convgrey, alphaonly, copyalpha, i, nb;
 	uchar *begin, *end, *r, *w, *rrepl, *grepl, *brepl, *arepl, *krepl;
 	uchar ured, ugrn, ublu;
-	ulong u;
+	u32 u;
 
 	img = p->img;
 	begin = p->bytey0s + y*p->bwidth;
@@ -1509,7 +1552,7 @@ readbyte(Param *p, uchar *buf, int y)
 	alphaonly = p->alphaonly;
 	copyalpha = (img->flags&Falpha) ? 1 : 0;
 
-DBG print("copyalpha %d alphaonly %d convgrey %d isgrey %d\n", copyalpha, alphaonly, convgrey, isgrey);
+DDBG print("copyalpha %d alphaonly %d convgrey %d isgrey %d\n", copyalpha, alphaonly, convgrey, isgrey);
 	/* if we can, avoid processing everything */
 	if(!(img->flags&Frepl) && !convgrey && (img->flags&Fbytes)){
 		memset(&b, 0, sizeof b);
@@ -1517,7 +1560,7 @@ DBG print("copyalpha %d alphaonly %d convgrey %d isgrey %d\n", copyalpha, alphao
 			memmove(buf, r, dx*nb);
 			r = buf;
 		}
-		b.rgba = (ulong*)r;
+		b.rgba = (u32*)r;
 		if(copyalpha)
 			b.alpha = r+img->shift[CAlpha]/8;
 		else
@@ -1534,7 +1577,7 @@ DBG print("copyalpha %d alphaonly %d convgrey %d isgrey %d\n", copyalpha, alphao
 		return b;
 	}
 
-DBG print("2\n");
+DDBG print("2\n");
 	rrepl = replbit[img->nbits[CRed]];
 	grepl = replbit[img->nbits[CGreen]];
 	brepl = replbit[img->nbits[CBlue]];
@@ -1545,7 +1588,7 @@ DBG print("2\n");
 		u = r[0] | (r[1]<<8) | (r[2]<<16) | (r[3]<<24);
 		if(copyalpha) {
 			*w++ = arepl[(u>>img->shift[CAlpha]) & img->mask[CAlpha]];
-DBG print("a %x\n", w[-1]);
+DDBG print("a %x\n", w[-1]);
 		}
 
 		if(isgrey)
@@ -1555,9 +1598,9 @@ DBG print("a %x\n", w[-1]);
 			ugrn = grepl[(u >> img->shift[CGreen]) & img->mask[CGreen]];
 			ublu = brepl[(u >> img->shift[CBlue]) & img->mask[CBlue]];
 			if(convgrey){
-DBG print("g %x %x %x\n", ured, ugrn, ublu);
+DDBG print("g %x %x %x\n", ured, ugrn, ublu);
 				*w++ = RGB2K(ured, ugrn, ublu);
-DBG print("%x\n", w[-1]);
+DDBG print("%x\n", w[-1]);
 			}else{
 				*w++ = ublu;
 				*w++ = ugrn;
@@ -1570,7 +1613,7 @@ DBG print("%x\n", w[-1]);
 	}
 	
 	b.alpha = copyalpha ? buf : &ones;
-	b.rgba = (ulong*)buf;
+	b.rgba = (u32*)buf;
 	if(alphaonly){
 		b.red = b.grn = b.blu = b.grey = nil;
 		if(!copyalpha)
@@ -1580,7 +1623,7 @@ DBG print("%x\n", w[-1]);
 		b.grey = buf+copyalpha;
 		b.red = b.grn = b.blu = buf+copyalpha;
 		b.delta = copyalpha+1;
-DBG print("alpha %x grey %x\n", b.alpha ? *b.alpha : 0xFF, *b.grey);
+DDBG print("alpha %x grey %x\n", b.alpha ? *b.alpha : 0xFF, *b.grey);
 	}else{
 		b.blu = buf+copyalpha;
 		b.grn = buf+copyalpha+1;
@@ -1590,16 +1633,16 @@ DBG print("alpha %x grey %x\n", b.alpha ? *b.alpha : 0xFF, *b.grey);
 	}
 	return b;
 }
-#undef DBG
+#undef DDBG
 
-#define DBG if(0)
+#define DDBG if(0)
 static void
 writebyte(Param *p, uchar *w, Buffer src)
 {
 	Memimage *img;
-	int i, isalpha, isgrey, nb, delta, dx, adelta;
+	int i, isalph, isgrey, nb, delta, dx, adelta;
 	uchar ff, *red, *grn, *blu, *grey, *alpha;
-	ulong u, mask;
+	u32 u, mask;
 
 	img = p->img;
 
@@ -1614,11 +1657,11 @@ writebyte(Param *p, uchar *w, Buffer src)
 	nb = img->depth/8;
 	mask = (nb==4) ? 0 : ~((1<<img->depth)-1);
 
-	isalpha = img->flags&Falpha;
+	isalph = img->flags&Falpha;
 	isgrey = img->flags&Fgrey;
 	adelta = src.delta;
 
-	if(isalpha && (alpha == nil || alpha == &ones)){
+	if(isalph && (alpha == nil || alpha == &ones)){
 		ff = 0xFF;
 		alpha = &ff;
 		adelta = 0;
@@ -1626,12 +1669,12 @@ writebyte(Param *p, uchar *w, Buffer src)
 
 	for(i=0; i<dx; i++){
 		u = w[0] | (w[1]<<8) | (w[2]<<16) | (w[3]<<24);
-DBG print("u %.8lux...", u);
+DDBG print("u %.8ux...", u);
 		u &= mask;
-DBG print("&mask %.8lux...", u);
+DDBG print("&mask %.8ux...", u);
 		if(isgrey){
 			u |= ((*grey >> (8-img->nbits[CGrey])) & img->mask[CGrey]) << img->shift[CGrey];
-DBG print("|grey %.8lux...", u);
+DDBG print("|grey %.8ux...", u);
 			grey += delta;
 		}else{
 			u |= ((*red >> (8-img->nbits[CRed])) & img->mask[CRed]) << img->shift[CRed];
@@ -1640,13 +1683,13 @@ DBG print("|grey %.8lux...", u);
 			red += delta;
 			grn += delta;
 			blu += delta;
-DBG print("|rgb %.8lux...", u);
+DDBG print("|rgb %.8ux...", u);
 		}
 
-		if(isalpha){
+		if(isalph){
 			u |= ((*alpha >> (8-img->nbits[CAlpha])) & img->mask[CAlpha]) << img->shift[CAlpha];
 			alpha += adelta;
-DBG print("|alpha %.8lux...", u);
+DDBG print("|alpha %.8ux...", u);
 		}
 
 		w[0] = u;
@@ -1656,15 +1699,17 @@ DBG print("|alpha %.8lux...", u);
 		w += nb;
 	}
 }
-#undef DBG
+#undef DDBG
 
 static Readfn*
 readfn(Memimage *img)
 {
-	if(img->depth < 8)
+	if(img->depth < 8){
 		return readnbit;
-	if(img->nbits[CMap] == 8)
+	}
+	if(img->nbits[CMap] == 8){
 		return readcmap;
+	}
 	return readbyte;
 }
 
@@ -1703,7 +1748,7 @@ readptr(Param *p, uchar *s, int y)
 	q = p->bytermin + y*p->bwidth;
 	b.red = q;	/* ptr to data */
 	b.grn = b.blu = b.grey = b.alpha = nil;
-	b.rgba = (ulong*)q;
+	b.rgba = (u32*)q;
 	b.delta = p->img->depth/8;
 	return b;
 }
@@ -1782,13 +1827,13 @@ static Buffer
 boolcopy32(Buffer bdst, Buffer bsrc, Buffer bmask, int dx, int i, int o)
 {
 	uchar *m;
-	ulong *r, *w, *ew;
+	u32 *r, *w, *ew;
 
 	USED(i);
 	USED(o);
 	m = bmask.grey;
-	w = (ulong*)bdst.red;
-	r = (ulong*)bsrc.red;
+	w = (u32*)bdst.red;
+	r = (u32*)bsrc.red;
 	ew = w+dx;
 	for(; w < ew; w++,r++)
 		if(*m++)
@@ -1820,7 +1865,7 @@ genconv(Param *p, uchar *buf, int y)
 
 	b.red = buf;
 	b.blu = b.grn = b.grey = b.alpha = nil;
-	b.rgba = (ulong*)buf;
+	b.rgba = (u32*)buf;
 	b.delta = 0;
 	
 	return b;
@@ -1857,11 +1902,11 @@ convfn(Memimage *dst, Param *dpar, Memimage *src, Param *spar, int *ndrawbuf)
 	return genconv;
 }
 
-static ulong
+static u32
 pixelbits(Memimage *i, Point pt)
 {
 	uchar *p;
-	ulong val;
+	u32 val;
 	int off, bpp, npack;
 
 	val = 0;
@@ -1931,7 +1976,7 @@ memsetb(void *vp, uchar val, int n)
 }
 
 static void
-memsets(void *vp, ushort val, int n)
+memset16(void *vp, ushort val, int n)
 {
 	ushort *p, *ep;
 
@@ -1942,9 +1987,9 @@ memsets(void *vp, ushort val, int n)
 }
 
 static void
-memsetl(void *vp, ulong val, int n)
+memset32(void *vp, u32 val, int n)
 {
-	ulong *p, *ep;
+	u32 *p, *ep;
 
 	p = vp;
 	ep = p+n;
@@ -1953,7 +1998,7 @@ memsetl(void *vp, ulong val, int n)
 }
 
 static void
-memset24(void *vp, ulong val, int n)
+memset24(void *vp, u32 val, int n)
 {
 	uchar *p, *ep;
 	uchar a,b,c;
@@ -1970,12 +2015,12 @@ memset24(void *vp, ulong val, int n)
 	}
 }
 
-static ulong
-imgtorgba(Memimage *img, ulong val)
+static u32
+imgtorgba(Memimage *img, u32 val)
 {
 	uchar r, g, b, a;
 	int nb, ov, v;
-	ulong chan;
+	u32 chan;
 	uchar *p;
 
 	a = 0xFF;
@@ -2018,12 +2063,12 @@ imgtorgba(Memimage *img, ulong val)
 	return (r<<24)|(g<<16)|(b<<8)|a;	
 }
 
-static ulong
-rgbatoimg(Memimage *img, ulong rgba)
+static u32
+rgbatoimg(Memimage *img, u32 rgba)
 {
-	ulong chan;
+	u32 chan;
 	int d, nb;
-	ulong v;
+	u32 v;
 	uchar *p, r, g, b, a, m;
 
 	v = 0;
@@ -2063,12 +2108,12 @@ rgbatoimg(Memimage *img, ulong rgba)
 	return v;
 }
 
-#define DBG if(0)
+#define DDBG if(0)
 static int
 memoptdraw(Memdrawparam *par)
 {
-	int m, y, dy, dx, op;
-	ulong v;
+	s32 m, y, dy, dx, op;
+	u32 v;
 	Memimage *src;
 	Memimage *dst;
 
@@ -2078,7 +2123,7 @@ memoptdraw(Memdrawparam *par)
 	dst = par->dst;
 	op = par->op;
 
-DBG print("state %lux mval %lux dd %d\n", par->state, par->mval, dst->depth);
+DDBG print("state %ux mval %ux dd %d\n", par->state, par->mval, dst->depth);
 	/*
 	 * If we have an opaque mask and source is one opaque pixel we can convert to the
 	 * destination format and just replicate with memset.
@@ -2086,14 +2131,15 @@ DBG print("state %lux mval %lux dd %d\n", par->state, par->mval, dst->depth);
 	m = Simplesrc|Simplemask|Fullmask;
 	if((par->state&m)==m && (par->srgba&0xFF) == 0xFF && (op ==S || op == SoverD)){
 		uchar *dp, p[4];
-		int d, dwid, ppb, np, nb;
+		s32 d, dwid, ppb, np, nb;
 		uchar lm, rm;
 
-DBG print("memopt, dst %p, dst->data->bdata %p\n", dst, dst->data->bdata);
-		dwid = dst->width*sizeof(ulong);
+DDBG print("Simplesrc|Simplemask|Fullmask\n");
+DDBG print("memopt, dst %p, dst->data->bdata %p\n", dst, dst->data->bdata);
+		dwid = dst->width*sizeof(u32);
 		dp = byteaddr(dst, par->r.min);
 		v = par->sdval;
-DBG print("sdval %lud, depth %d\n", v, dst->depth);
+DDBG print("sdval %ud, depth %d\n", v, dst->depth);
 		switch(dst->depth){
 		case 1:
 		case 2:
@@ -2107,16 +2153,16 @@ DBG print("sdval %lud, depth %d\n", v, dst->depth);
 			dx -= (ppb-np);
 			nb = 8 - np * dst->depth;		/* no. bits used on right side of word */
 			lm = (1<<nb)-1;
-DBG print("np %d x %d nb %d lm %ux ppb %d m %ux\n", np, par->r.min.x, nb, lm, ppb, m);	
+DDBG print("np %d x %d nb %d lm %ux ppb %d m %ux\n", np, par->r.min.x, nb, lm, ppb, m);	
 
 			/* right edge */
 			np = par->r.max.x&m;	/* no. pixels used on left side of word */
 			dx -= np;
 			nb = 8 - np * dst->depth;		/* no. bits unused on right side of word */
 			rm = ~((1<<nb)-1);
-DBG print("np %d x %d nb %d rm %ux ppb %d m %ux\n", np, par->r.max.x, nb, rm, ppb, m);	
+DDBG print("np %d x %d nb %d rm %ux ppb %d m %ux\n", np, par->r.max.x, nb, rm, ppb, m);	
 
-DBG print("dx %d Dx %d\n", dx, Dx(par->r));
+DDBG print("dx %d Dx %d\n", dx, Dx(par->r));
 			/* lm, rm are masks that are 1 where we should touch the bits */
 			if(dx < 0){	/* just one byte */
 				lm &= rm;
@@ -2128,7 +2174,7 @@ DBG print("dx %d Dx %d\n", dx, Dx(par->r));
 
 				for(y=0; y<dy; y++, dp+=dwid){
 					if(lm){
-DBG print("dp %p v %lux lm %ux (v ^ *dp) & lm %lux\n", dp, v, lm, (v^*dp)&lm);
+DDBG print("dp %p v %ux lm %ux (v ^ *dp) & lm %ux\n", dp, v, lm, (v^*dp)&lm);
 						*dp ^= (v ^ *dp) & lm;
 						dp++;
 					}
@@ -2159,10 +2205,10 @@ DBG print("dp %p v %lux lm %ux (v ^ *dp) & lm %lux\n", dp, v, lm, (v^*dp)&lm);
 			p[0] = v;		/* make little endian */
 			p[1] = v>>8;
 			v = *(ushort*)p;
-DBG print("dp=%p; dx=%d; for(y=0; y<%d; y++, dp+=%d)\nmemsets(dp, v, dx);\n",
+DDBG print("dp=%p; dx=%d; for(y=0; y<%d; y++, dp+=%d)\nmemsets(dp, v, dx);\n",
 	dp, dx, dy, dwid);
 			for(y=0; y<dy; y++, dp+=dwid)
-				memsets(dp, v, dx);
+				memset16(dp, v, dx);
 			return 1;
 		case 24:
 			for(y=0; y<dy; y++, dp+=dwid)
@@ -2173,9 +2219,9 @@ DBG print("dp=%p; dx=%d; for(y=0; y<%d; y++, dp+=%d)\nmemsets(dp, v, dx);\n",
 			p[1] = v>>8;
 			p[2] = v>>16;
 			p[3] = v>>24;
-			v = *(ulong*)p;
+			v = *(u32*)p;
 			for(y=0; y<dy; y++, dp+=dwid)
-				memsetl(dp, v, dx);
+				memset32(dp, v, dx);
 			return 1;
 		default:
 			assert(0 /* bad dest depth in memoptdraw */);
@@ -2191,16 +2237,17 @@ DBG print("dp=%p; dx=%d; for(y=0; y<%d; y++, dp+=%d)\nmemsets(dp, v, dx);\n",
 	if((par->state&(m|Replsrc))==m && src->depth >= 8 
 	&& src->chan == dst->chan && (op == S || (op == SoverD && !(src->flags&Falpha)))){
 		uchar *sp, *dp;
-		long swid, dwid, nb;
-		int dir;
+		s32 swid, dwid, nb;
+		u32 dir;
 
+DDBG print("Simplemask|Fullmask\n");
 		if(src->data == dst->data && byteaddr(dst, par->r.min) > byteaddr(src, par->sr.min))
 			dir = -1;
 		else
 			dir = 1;
 
-		swid = src->width*sizeof(ulong);
-		dwid = dst->width*sizeof(ulong);
+		swid = src->width*sizeof(u32);
+		dwid = dst->width*sizeof(u32);
 		sp = byteaddr(src, par->sr.min);
 		dp = byteaddr(dst, par->r.min);
 		if(dir == -1){
@@ -2210,6 +2257,13 @@ DBG print("dp=%p; dx=%d; for(y=0; y<%d; y++, dp+=%d)\nmemsets(dp, v, dx);\n",
 			dwid = -dwid;
 		}
 		nb = (dx*src->depth)/8;
+DDBG print("swid %d dwid %d sp %p dp %p dir %d nb %d\n"
+	"	dst %p dst->data->bdata %p dst->zero %d"
+	" dst->width %d dst->depth %d\n"
+	"	par->r.min.x %d par->r.min.y %d\n",
+	swid, dwid, sp, dp, dir, nb,
+	dst, dst->data->bdata, dst->zero, dst->width, dst->depth,
+	par->r.min.x, par->r.min.y);
 		for(y=0; y<dy; y++, sp+=swid, dp+=dwid)
 			memmove(dp, sp, nb);
 		return 1;
@@ -2225,15 +2279,16 @@ DBG print("dp=%p; dx=%d; for(y=0; y<%d; y++, dp+=%d)\nmemsets(dp, v, dx);\n",
 	&& (par->r.min.x&7)==(par->sr.min.x&7) && (par->r.min.x&7)==(par->mr.min.x&7)){
 		uchar *sp, *dp, *mp;
 		uchar lm, rm;
-		long swid, dwid, mwid;
-		int i, x, dir;
+		s32 swid, dwid, mwid;
+		s32 i, x, dir;
 
+DDBG print("Simplemask|Simplesrc|Replmask|Replsrc");
 		sp = byteaddr(src, par->sr.min);
 		dp = byteaddr(dst, par->r.min);
 		mp = byteaddr(par->mask, par->mr.min);
-		swid = src->width*sizeof(ulong);
-		dwid = dst->width*sizeof(ulong);
-		mwid = par->mask->width*sizeof(ulong);
+		swid = src->width*sizeof(u32);
+		dwid = dst->width*sizeof(u32);
+		mwid = par->mask->width*sizeof(u32);
 
 		if(src->data == dst->data && byteaddr(dst, par->r.min) > byteaddr(src, par->sr.min)){
 			dir = -1;
@@ -2312,27 +2367,27 @@ DBG print("dp=%p; dx=%d; for(y=0; y<%d; y++, dp+=%d)\nmemsets(dp, v, dx);\n",
 	}
 	return 0;	
 }
-#undef DBG
+#undef DDBG
 
 /*
  * Boolean character drawing.
  * Solid opaque color through a 1-bit greyscale mask.
  */
-#define DBG if(0)
+#define DDBG if(0)
 static int
 chardraw(Memdrawparam *par)
 {
-	ulong bits;
+	u32 bits;
 	int i, ddepth, dy, dx, x, bx, ex, y, npack, bsh, depth, op;
-	ulong v, maskwid, dstwid;
+	u32 v, maskwid, dstwid;
 	uchar *wp, *rp, *q, *wc;
 	ushort *ws;
-	ulong *wl;
+	u32 *wl;
 	uchar sp[4];
 	Rectangle r, mr;
 	Memimage *mask, *src, *dst;
 
-if(0) if(drawdebug) iprint("chardraw? mf %lux md %d sf %lux dxs %d dys %d dd %d ddat %p sdat %p\n",
+if(0) if(drawdebug) iprint("chardraw? mf %ux md %d sf %ux dxs %d dys %d dd %d ddat %p sdat %p\n",
 		par->mask->flags, par->mask->depth, par->src->flags, 
 		Dx(par->src->r), Dy(par->src->r), par->dst->depth, par->dst->data, par->src->data);
 
@@ -2351,14 +2406,14 @@ if(0) if(drawdebug) iprint("chardraw? mf %lux md %d sf %lux dxs %d dys %d dd %d 
 //if(drawdebug) iprint("chardraw...");
 
 	depth = mask->depth;
-	maskwid = mask->width*sizeof(ulong);
+	maskwid = mask->width*sizeof(u32);
 	rp = byteaddr(mask, mr.min);
 	npack = 8/depth;
 	bsh = (mr.min.x % npack) * depth;
 
 	wp = byteaddr(dst, r.min);
-	dstwid = dst->width*sizeof(ulong);
-DBG print("bsh %d\n", bsh);
+	dstwid = dst->width*sizeof(u32);
+DDBG print("bsh %d\n", bsh);
 	dy = Dy(r);
 	dx = Dx(r);
 
@@ -2397,7 +2452,7 @@ DBG print("bsh %d\n", bsh);
 				i = x&7;
 				if(i == 8-1)
 					bits = *q++;
-DBG print("bits %lux sh %d...", bits, i);
+DDBG print("bits %ux sh %d...", bits, i);
 				if((bits>>i)&1)
 					*wc = v;
 			}
@@ -2409,7 +2464,7 @@ DBG print("bits %lux sh %d...", bits, i);
 				i = x&7;
 				if(i == 8-1)
 					bits = *q++;
-DBG print("bits %lux sh %d...", bits, i);
+DDBG print("bits %ux sh %d...", bits, i);
 				if((bits>>i)&1)
 					*ws = v;
 			}
@@ -2420,7 +2475,7 @@ DBG print("bits %lux sh %d...", bits, i);
 				i = x&7;
 				if(i == 8-1)
 					bits = *q++;
-DBG print("bits %lux sh %d...", bits, i);
+DDBG print("bits %ux sh %d...", bits, i);
 				if((bits>>i)&1){
 					wc[0] = sp[0];
 					wc[1] = sp[1];
@@ -2429,13 +2484,13 @@ DBG print("bits %lux sh %d...", bits, i);
 			}
 			break;
 		case 32:
-			wl = (ulong*)wp;
-			v = *(ulong*)sp;
+			wl = (u32*)wp;
+			v = *(u32*)sp;
 			for(x=bx; x>ex; x--, wl++){
 				i = x&7;
 				if(i == 8-1)
 					bits = *q++;
-DBG iprint("bits %lux sh %d...", bits, i);
+DDBG iprint("bits %ux sh %d...", bits, i);
 				if((bits>>i)&1)
 					*wl = v;
 			}
@@ -2443,10 +2498,10 @@ DBG iprint("bits %lux sh %d...", bits, i);
 		}
 	}
 
-DBG print("\n");	
+DDBG print("\n");	
 	return 1;	
 }
-#undef DBG
+#undef DDBG
 
 
 /*
@@ -2455,7 +2510,7 @@ DBG print("\n");
  *
  * This code is just plain wrong for >8bpp.
  *
-ulong
+u32
 membyteval(Memimage *src)
 {
 	int i, val, bpp;
@@ -2475,9 +2530,9 @@ membyteval(Memimage *src)
  */
 
 void
-memfillcolor(Memimage *i, ulong val)
+memfillcolor(Memimage *i, u32 val)
 {
-	ulong bits;
+	u32 bits;
 	int d, y;
 	uchar p[4];
 
@@ -2497,8 +2552,8 @@ memfillcolor(Memimage *i, ulong val)
 		p[1] = bits>>8;
 		p[2] = bits>>16;
 		p[3] = bits>>24;
-		bits = *(u32int*)p;
-		memsetl(wordaddr(i, i->r.min), bits, i->width*Dy(i->r));
+		bits = *(u32*)p;
+		memset32(u32addr(i, i->r.min), bits, i->width*Dy(i->r));
 		break;
 	}
 }

@@ -20,7 +20,7 @@ Dir*		chandirstat(Chan*);
 void		cinit(void);
 char*	clipread(void);
 int		clipwrite(char*);
-extern void	(*coherence)(void);
+/*extern void	(*coherence)(void); moved this to port/main.c to avoid the duplicate symbols error */
 void		copen(Chan*);
 void		cmderror(Cmdbuf*, char*);
 Block*	concatblock(Block*);
@@ -78,7 +78,7 @@ int		findmount(Chan**, Mhead**, int, int, Qid);
 void		freeb(Block*);
 void		freeblist(Block*);
 void		freeskey(Signerkey*);
-ulong	getcallerpc(void*);
+uintptr	getcallerpc(void*);
 ulong	getFPcontrol(void);
 ulong	getFPstatus(void);
 void		gkbdputc(Queue*, int);
@@ -210,7 +210,7 @@ void		oslopri(void);
 void		ospause(void);
 void		osyield(void);
 void		osreboot(char*, char**);
-ulong	poolmaxsize(void);
+uintptr	poolmaxsize(void);
 Pool*	poolmk(char*, int, int, int);
 void		hnputv(void*, vlong);
 void		hnputl(void*, ulong);
@@ -218,8 +218,7 @@ void		hnputs(void*, ushort);
 vlong		nhgetv(void*);
 ulong		nhgetl(void*);
 ushort		nhgets(void*);
-void*	smalloc(size_t);
-void*	kmalloc(size_t);
+void*	smalloc(uintptr);
 
 /* Namespace Emulation */
 int		kbind(char*, char*, int);
@@ -231,11 +230,11 @@ int		kfwstat(int, uchar*, int);
 int		kmount(int, int, char*, int, char*);
 int		kunmount(char*, char*);
 int		kopen(char*, int);
-long		kread(int, void*, long);
+s32		kread(int, void*, s32);
 int		kremove(char*);
 vlong	kseek(int, vlong, int);
 int		kstat(char*, uchar*, int);
-long		kwrite(int, void*, long);
+s32		kwrite(int, void*, s32);
 int		kwstat(char*, uchar*, int);
 Dir*		kdirstat(char*);
 Dir*		kdirfstat(int);
@@ -249,3 +248,7 @@ void		cleancname(Cname*);
 void		cnameclose(Cname*);
 
 #pragma varargck argpos iprint 1
+
+/* Host memory monitor: addresses and sizes must not use C long on LLP64. */
+typedef void Memmonitor(int, uintptr, void*, uintptr);
+extern Memmonitor *memmonitor;

@@ -1,0 +1,61 @@
+# Hosted 64-bit port
+- Keep the original application/resource tree. Import only relevant upstream
+  inferno64 runtime/toolchain changes and attribute them.
+- Use a new staging directory via ./build-hosted64.sh; never run 32-bit Dis
+  objects on the LP64 runtime or commit locally rebuilt Dis binaries.
+- Run tests/hosted64/smoke.sh on every hosted target after rebuilding, and
+  write new regressions before changing compiler, GC, scheduler or ABI code.
+- Darwin ARM64 defaults to the verified hybrid JIT; -c0 selects interpreted
+  Dis except for explicitly required native modules. The JIT uses native
+  scalar blocks with Dis-PC branch terminators. Keep ordinary heap pages non-executable. Publish code
+  through the dedicated MAP_JIT arena, and keep complex operations and Dis PCs
+  in the interpreter until their native lowering is qualified on hardware.
+- Linux ARM64 uses the same hybrid JIT, opt-in with -c1. Keep the
+  dedicated Linux arena page-aligned (including 16/64 KiB pages) and W^X;
+  never use the legacy full-module ARM64 translator on hosted targets.
+  Require native execution evidence in the Linux ARM64 smoke tests.
+- ARM64 guarded native operations must be standalone. All guarded native
+  instructions must leave their destination untouched on fallback. Floating-
+  point operations must preserve precise Dis exception PCs. Require native execution evidence in macOS smoke tests.
+- Do not claim legacy targets or GUI paths pass unless they have been tested.
+- Release archives must be built and smoke-tested in fresh isolated trees,
+  then relocated and benchmarked; report architecture-specific results only.
+- Windows amd64 uses LLP64, not LP64: C long and DWORD are 32-bit;
+  pointers and Dis WORD/INT are 64-bit. Use uintptr/intptr for host
+  addresses, WORD/UWORD for Dis word slots, explicit fixed-width types
+  for wire fields, and offsetof for structure offsets. Never silence
+  pointer-width warnings with a narrowing cast. The Nt/amd64 build treats
+  pointer/integer width warnings as errors. Share callback prototypes
+  across callers and implementations, and audit address parsing/formatting
+  including debugger, memory profiler, allocator tags and Tk event tokens.
+- Preserve the original 32-bit memory-device record format; use memstate64,
+  memsum64, memevent64, and memprof64 for full-width host addresses.
+- Windows x64 uses the hybrid AMD64 JIT, opt-in with -c1. The native
+  Microsoft ABI leaf blocks must not call C, touch the host stack or use
+  nonvolatile registers. Reserve separate pages using VirtualAlloc, publish
+  RW to RX and flush the instruction cache. Use SSE2 with the current
+  MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must
+  publish the exact post-instruction Dis PC before each FP operation;
+  guarded AMD64 instructions may share blocks only when they preserve R9
+  and publish their exact post-instruction PC. Return the completed prefix
+  on guard failure, with no replay or scheduling-quanta loss. Resolve guarded
+  indirect destinations before FP side effects. Cached registers must be
+  reconstructed at independently callable suffix entries. The experimental
+  cache optimizer is opt-in via INFERNO_WIN_JIT_CACHE=1 until native Windows
+  benchmarks justify changing the default. Elide a store
+  only for a proven nontrapping direct integer overwrite with no aliasing
+  read; keep every FP store visible before the next possible fault.
+  Compact short-quantum entries must validate their own bounds and commit
+  exactly one instruction. Profile application probes before adding opcodes;
+  never execute output of the unqualified in-Dis Limbo compiler on hosted64.
+  For indirect addressing, never infer a heap header from an
+  interior pointer. ILEA stores a raw address, not a managed reference.
+  Indirect scalar branches must publish the exact PC before reading any
+  pointer slot and terminate their block; guard failure is distinct from
+  taken/not-taken. Keep managed pointer stores and unsupported operations
+  in Dis. Require native execution evidence on Windows and use the Linux
+  Microsoft-ABI encoder regression for local verification. Test physical
+  toolbar/menu input in both modes after building, in addition to the
+  automated --wm-pointer regression (INFERNO_WIN_JIT=1 for native blocks).
+  Git Bash/MSYS rewrites Inferno absolute path arguments unless path
+  conversion is disabled; do not treat that as a GUI runtime failure.

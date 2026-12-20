@@ -3,7 +3,7 @@
 #include "tk.h"
 #include "canvs.h"
 
-#define	O(t, e)		((long)(&((t*)0)->e))
+#define	O(t, e)		((int)offsetof(t, e))
 typedef void	(*Drawfn)(Image*, Point, int, int, Image*, int);
 
 /* Oval Options (+ means implemented)

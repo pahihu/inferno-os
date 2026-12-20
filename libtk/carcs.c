@@ -3,7 +3,7 @@
 #include "tk.h"
 #include "canvs.h"
 
-#define	O(t, e)		((long)(&((t*)0)->e))
+#define	O(t, e)		((int)offsetof(t, e))
 typedef void	(*Drawfn)(Image*, Point, int, int, Image*, int);
 
 /* Arc Options (+ means implemented)
@@ -189,7 +189,8 @@ tkcvsarcdraw(Image *img, TkCitem *i, TkEnv *pe)
 	TkCarc *a;
 	Rectangle d;
 	int w, dx, dy;
-	int s, ext, s0, s1, e0, e1, l;
+	int s, ext, l;
+	s32 s0, s1, e0, e1;
 	Image *pen, *col, *tmp;
 	Point p0, p1, c;
 	extern void drawarc(Point,int,int,int,int,int,Image *,Image *,Image *);

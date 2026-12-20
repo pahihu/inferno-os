@@ -24,9 +24,11 @@ struct Child {
 
 static Child child[Nchild];
 
+#ifndef __MINGW32__
 extern char **environ;
+#endif
 
-DWORD WINAPI writecmd(LPVOID a);
+static DWORD WINAPI writecmd(LPVOID a);
 
 void
 readenv(void)
@@ -80,7 +82,8 @@ exportenv(Envy *e)
 int
 waitfor(char *msg)
 {
-	int pid, n, i, r, code;
+	int pid, n, i, r;
+	DWORD code;
 	HANDLE tab[Nchild];
 
 	for(i=0,n=0; i<Nchild; i++)
@@ -111,7 +114,7 @@ waitfor(char *msg)
 		if(GetExitCodeProcess(child[i].handle, &code) == FALSE)
 			snprint(msg, ERRMAX, "unknown exit code");
 		else if(code != 0)
-			snprint(msg, ERRMAX, "exit(%d)", code);
+			snprint(msg, ERRMAX, "exit(%d)", (int)code);
 	}
 
 	CloseHandle(child[i].handle);
@@ -173,16 +176,22 @@ spinoff(HANDLE in, HANDLE out, char *args, char *cmd, Envy *e)
 	Symtab *sym;
 
 
-		/* set up the full path of the shell */
+	/* set up the full path of the shell */
 	sym = symlook("MKSH", S_VAR, 0);
 	if(sym){
 		strncpy(path, ((Word*)(sym->value))->s, sizeof(path));
 		path[MAX_PATH-1] = 0;
 	}else{
-		sym = symlook("ROOT", S_VAR, 0);
-		if(sym)
-			rootdir = ((Word*)(sym->value))->s;
-		snprint(path, sizeof(path), "%s\\%s", rootdir, shell);
+		char *envsh = getenv("MKSH");
+		if(envsh && *envsh){
+			strncpy(path, envsh, sizeof(path));
+			path[MAX_PATH-1] = 0;
+		}else{
+			sym = symlook("ROOT", S_VAR, 0);
+			if(sym)
+				rootdir = ((Word*)(sym->value))->s;
+			snprint(path, sizeof(path), "%s\\%s", rootdir, shell);
+		}
 	}
 		/* convert to backslash notation */
 	for(s = strchr(path,'/'); s; s = strchr(s+1, '/'))
@@ -227,7 +236,8 @@ spinoff(HANDLE in, HANDLE out, char *args, char *cmd, Envy *e)
 int
 execsh(char *args, char *cmd, Bufblock *buf, Envy *e)
 {
-	int tot, n, tid, pid;
+	int tot, pid;
+	DWORD n, tid;
 	HANDLE outin, outout, inout, inin;
 	struct { char *cmd; HANDLE handle; } *arg;
 
@@ -282,7 +292,7 @@ writecmd(LPVOID a)
 {
 	struct {char *cmd; HANDLE handle;} *arg;
 	char *cmd, *p;
-	int n;
+	DWORD n;
 
 	arg = a;
 	cmd = arg->cmd;
@@ -319,7 +329,7 @@ pipecmd(char *cmd, Envy *e, int *fd)
 
 	if(fd){
 		CloseHandle(pipeout);
-		*fd = _open_osfhandle((long)pipein, 0);
+		*fd = _open_osfhandle((intptr)pipein, 0);
 	}
 	return pid;
 }
