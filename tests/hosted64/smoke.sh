@@ -48,6 +48,10 @@ fi
 out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-probe.dis </dev/null)
 printf '%s\n' "$out"
 test "$out" = "HOSTED64 PASS"
+"$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-word-probe.dis" tests/hosted64/word-probe.b
+out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-word-probe.dis </dev/null)
+printf '%s\n' "$out"
+test "$out" = "HOSTED64-WORD PASS"
 out=$("$emu" -r "$ROOT" -c0 /dis/sh.dis -c 'echo HOSTED64-SHELL | cat' </dev/null)
 printf '%s\n' "$out"
 test "$out" = "HOSTED64-SHELL"

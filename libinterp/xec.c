@@ -15,8 +15,8 @@ String	snil;			/* String known to be zero length */
 
 #define OP(fn)	void fn(void)
 #define B(r)	*((BYTE*)(R.r))
-#define W(r)	*((long*)(R.r))
-#define UW(r)	*((unsigned long*)(R.r))
+#define W(r)	*((WORD*)(R.r))
+#define UW(r)	*((UWORD*)(R.r))
 #define DW(r)	*((LONG*)(R.r))
 #define F(r)	*((REAL*)(R.r))
 #define V(r)	*((LONG*)(R.r))	
@@ -1271,7 +1271,7 @@ OP(slicea)
 			return;
 		error(exNilref);
 	}
-	if(n < 0 || (ulong)start > ds->len || (ulong)v > ds->len)
+	if(n < 0 || (UWORD)start > ds->len || (UWORD)v > ds->len)
 		error(exBounds);
 
 	t = ds->t;

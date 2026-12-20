@@ -7,7 +7,7 @@
 #define DP if(1){}else print
 #define OP(fn)	void fn(void)
 #define B(r)	*((BYTE*)(R.r))
-#define W(r)	*((long*)(R.r))
+#define W(r)	*((WORD*)(R.r))
 #define F(r)	*((REAL*)(R.r))
 #define V(r)	*((LONG*)(R.r))
 #define	S(r)	*((String**)(R.r))
@@ -315,6 +315,17 @@ OP(lenc)
 	W(d) = l;
 }
 
+/* Dis word width follows the ABI, not the host C long on LLP64. */
+static WORD
+parseword(char *s)
+{
+#ifdef _WIN64
+	return strtoll(s, nil, 10);
+#else
+	return strtol(s, nil, 10);
+#endif
+}
+
 OP(cvtcw)
 {
 	String *s;
@@ -324,10 +335,10 @@ OP(cvtcw)
 		W(d) = 0;
 	else
 	if(s->len < 0)
-		W(d) = strtol(string2c(s), nil, 10);
+		W(d) = parseword(string2c(s));
 	else {
 		s->Sascii[s->len] = '\0';
-		W(d) = strtol(s->Sascii, nil, 10);
+		W(d) = parseword(s->Sascii);
 	}
 }
 
@@ -351,8 +362,8 @@ OP(cvtwc)
 {
 	String *ds, **dp;
 
-	ds = newstring(16);
-	ds->len = sprint(ds->Sascii, "%zd", W(s));
+	ds = newstring(32);
+	ds->len = sprint(ds->Sascii, "%lld", (vlong)W(s));
 
 	dp = R.d;
 	destroy(*dp);
@@ -363,7 +374,7 @@ OP(cvtlc)
 {
 	String *ds, **dp;
 
-	ds = newstring(16);
+	ds = newstring(32);
 	ds->len = sprint(ds->Sascii, "%lld", V(s));
 	
 	dp = R.d;
