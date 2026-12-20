@@ -395,6 +395,11 @@ WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 			else
 				b |= 4;  //right button
 		}
+		#ifdef NT_AMD64
+		if(msg != WM_MOUSEMOVE && getenv("INFERNO_WIN_INPUT_TRACE") != nil)
+			fprint(2, "win-input: GDI msg=%ux buttons=%d x=%ld y=%ld\n",
+				(uint)msg, (int)b, (long)m.x, (long)m.y);
+#endif
 		mousepos = m;
 		mousebuttons = b & 7;
 		mousetrack(b, m.x, m.y, 0);

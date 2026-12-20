@@ -395,6 +395,13 @@ Tk_pointer(void *a)
 		target = tkfindfocus(t, f->p.xy.x, f->p.xy.y, 0);
 
 	lastb = c->mstate.b;
+#ifdef NT_AMD64
+	if(getenv("INFERNO_WIN_INPUT_TRACE") != nil &&
+	   (int)(f->p.buttons & 0x1f) != lastb)
+		fprint(2, "win-input: Tk_pointer buttons=%d previous=%d x=%d y=%d widget=%s inside=%d\n",
+			(int)f->p.buttons, lastb, (int)f->p.xy.x, (int)f->p.xy.y,
+			tkname(target), inside);
+#endif
 	c->mstate.x = f->p.xy.x;
 	c->mstate.y = f->p.xy.y;
 	c->mstate.b = f->p.buttons & 0x1f;		/* Just the buttons */

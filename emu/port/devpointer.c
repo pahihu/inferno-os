@@ -64,6 +64,9 @@ mousetrack(int b, int x, int y, int isdelta)
 {
 	int lastb;
 	ulong msec;
+#ifdef NT_AMD64
+	int woke;
+#endif
 
 	msec = osmillisec();
 	lock(&ptrq.l);
@@ -94,7 +97,14 @@ mousetrack(int b, int x, int y, int isdelta)
 	unlock(&ptrq.l);
 	/* Sleep evaluates its predicate with the rendezvous lock held.
 	 * Do not hold the queue lock when waking the reader. */
+#ifdef NT_AMD64
+	woke = Wakeup(&ptrq.r);
+	if(lastb != b && getenv("INFERNO_WIN_INPUT_TRACE") != nil)
+		fprint(2, "win-input: pointer queued buttons=%d previous=%d reader-woken=%d\n",
+			b, lastb, woke);
+#else
 	Wakeup(&ptrq.r);
+#endif
 }
 
 static int
@@ -186,6 +196,10 @@ pointeropen(Chan* c, int omode)
 			error(Einuse);
 		}
 		cursorenable();
+#ifdef NT_AMD64
+		if(getenv("INFERNO_WIN_INPUT_TRACE") != nil)
+			fprint(2, "win-input: /dev/pointer opened mode=%d\n", omode);
+#endif
 		qunlock(&mouse.q);
 		poperror();
 	}
@@ -214,6 +228,9 @@ pointerread(Chan* c, void* a, long n, vlong off)
 	Pointer mt;
 	char buf[1+4*12+1];
 	int l;
+#ifdef NT_AMD64
+	static int traceb = -1;
+#endif
 
 	USED(&off);
 	switch((ulong)c->qid.path){
@@ -229,6 +246,13 @@ pointerread(Chan* c, void* a, long n, vlong off)
 		poperror();
 		qunlock(&mouse.q);
 		l = snprint(buf, sizeof(buf), "m%11d %11d %11d %11lud ", mt.x, mt.y, mt.b, mt.msec);
+		#ifdef NT_AMD64
+		if(getenv("INFERNO_WIN_INPUT_TRACE") != nil && mt.b != traceb){
+			traceb = mt.b;
+			fprint(2, "win-input: pointer read buttons=%d x=%d y=%d len=%d requested=%ld\n",
+				mt.b, mt.x, mt.y, l, n);
+		}
+#endif
 		if(l < n)
 			n = l;
 		memmove(a, buf, n);

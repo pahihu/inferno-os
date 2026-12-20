@@ -11,10 +11,15 @@ emu="$root/Nt/amd64/bin/emu-win.exe"
 test -f "$emu"
 mkdir -p tmp
 if [ "$#" -gt 0 ]; then
-    test "$#" -eq 1 && test "$1" = --pointer
-    "$root/Nt/amd64/bin/limbo" -I "$root/module" -o "$root/tmp/hosted64-win-pointer-probe.dis" tests/hosted64/win-pointer-probe.b
-    rm -f tmp/hosted64-win-pointer-pass
-    trap 'rm -f tmp/hosted64-win-pointer-pass' EXIT
+    test "$#" -eq 1
+    case "$1" in
+    --pointer) probe=win-pointer-probe ;;
+    --wm-pointer) probe=win-wm-pointer-probe ;;
+    *) echo "usage: $0 [--pointer|--wm-pointer]" >&2; exit 2 ;;
+    esac
+    "$root/Nt/amd64/bin/limbo" -I "$root/module" -o "$root/tmp/hosted64-$probe.dis" "tests/hosted64/$probe.b"
+    rm -f tmp/hosted64-win-pointer-pass tmp/hosted64-win-wm-pointer-ready
+    trap 'rm -f tmp/hosted64-win-pointer-pass tmp/hosted64-win-wm-pointer-ready' EXIT
 fi
 gcc -std=gnu11 tests/hosted64/win-window-probe.c -o "$root/tmp/hosted64-win-window-probe.exe" -luser32
 "$root/tmp/hosted64-win-window-probe.exe" "$emu" "$root" "$@"
