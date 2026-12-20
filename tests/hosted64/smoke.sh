@@ -151,9 +151,16 @@ if { [ -x "$bin/emu-headless$exe" ] && cmp -s "$emu" "$bin/emu-headless$exe"; } 
     out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c0 -d /tmp/hosted64-tk-canvas-probe.dis </dev/null)
     printf '%s\n' "$out"
     test "$out" = "HOSTED64-TK-CANVAS PASS"
+    "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-tk-startup-probe.dis" tests/hosted64/tk-startup-probe.b
+    out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c0 -d /tmp/hosted64-tk-startup-probe.dis </dev/null)
+    printf '%s\n' "$out"
+    test "$out" = "HOSTED64-TK-STARTUP PASS"
     if [ "$platform" = MacOSX/arm64 ] || [ "$platform" = Linux/arm64 ] || [ "$platform" = Linux/amd64 ]; then
         out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-tk-canvas-probe.dis </dev/null)
         test "$out" = "HOSTED64-TK-CANVAS PASS"
+        out=$(INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-tk-startup-probe.dis </dev/null)
+        test "$out" = "HOSTED64-TK-STARTUP PASS"
+        printf '%s\n' "HOSTED64-TK-STARTUP-JIT PASS"
         printf '%s\n' "HOSTED64-TK-CANVAS-JIT PASS"
     fi
 fi

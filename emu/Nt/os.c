@@ -5,6 +5,9 @@
 #include	<winsock.h>
 #undef Unknown
 #include	<excpt.h>
+#ifdef NT_AMD64
+#include <stdio.h>
+#endif
 #include	"dat.h"
 #include	"fns.h"
 #include	"error.h"
@@ -359,6 +362,23 @@ TrapHandler(LPEXCEPTION_POINTERS ureg)
 	char buf[ERRMAX];
 
 	code = ureg->ExceptionRecord->ExceptionCode;
+#ifdef NT_AMD64
+	/* Keep the Dis exception unchanged, but permit symbolizing a native fault
+	 * in the matching unstripped executable (including with ASLR enabled). */
+	if(code == EXCEPTION_ACCESS_VIOLATION &&
+	   getenv("INFERNO_WIN_FAULT_TRACE") != nil){
+		EXCEPTION_RECORD *er = ureg->ExceptionRecord;
+		uintptr base = (uintptr)GetModuleHandle(nil);
+		uintptr pc = (uintptr)er->ExceptionAddress;
+		fprintf(stderr, "emu: native access violation pc=%p image-base=%p rva=0x%llx",
+			er->ExceptionAddress, (void*)base, (unsigned long long)(pc-base));
+		if(er->NumberParameters >= 2)
+			fprintf(stderr, " operation=%llu address=%p",
+				(unsigned long long)er->ExceptionInformation[0],
+				(void*)er->ExceptionInformation[1]);
+		fprintf(stderr, "\n");
+	}
+#endif
 	// pc = ureg->ContextRecord->Eip;
 
 	name = nil;

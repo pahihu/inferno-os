@@ -742,7 +742,7 @@ tkentryget(Tk *tk, char *arg, char **val)
 	}
 	free(buf);
 	if(last <= first || tke->textlen == 0 || first == tke->textlen)
-		return tkvalue(val, "%S", L"");
+		return tkvalue(val, "%s", "");
 	return tkvalue(val, "%.*S", last-first, tke->text+first);
 }
 

@@ -63,6 +63,7 @@ _string(Image *dst, Point pt, Image *src, Point sp, Font *f, char *s, Rune *r, i
 	char *subfontname;
 	char **sptr;
 	Rune **rptr;
+	static Rune empty[] = {0};	/* wchar_t can be 16-bit on Windows. */
 	Font *def;
 
 	if(s == nil){
@@ -71,7 +72,7 @@ _string(Image *dst, Point pt, Image *src, Point sp, Font *f, char *s, Rune *r, i
 	}else
 		sptr = &s;
 	if(r == nil){
-		r = (Rune*) L"";
+		r = empty;
 		rptr = nil;
 	}else
 		rptr = &r;

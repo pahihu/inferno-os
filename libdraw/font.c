@@ -12,12 +12,13 @@ cachechars(Font *f, char **ss, Rune **rr, ushort *cp, int max, int *wp, char **s
 	int i, th, sh, h, ld, w, rw, wid, nc;
 	char *sp;
 	Rune r, *rp, vr;
+	static Rune empty[] = {0};	/* wchar_t can be 16-bit on Windows. */
 	ulong a;
 	Cacheinfo *c, *tc, *ec;
 
 	if(ss){
 		sp = *ss;
-		rp = (Rune*) L"";
+		rp = empty;
 	}else{
 		sp = "";
 		rp = *rr;

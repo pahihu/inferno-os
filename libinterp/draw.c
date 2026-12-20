@@ -968,6 +968,7 @@ drawtext(void *fp, int op)
 	int locked;
 
 	f = fp;
+	pt = IPOINT(f->p);
 	if(f->dst == H || f->src == H)
 		goto Return;
 	if(f->font == H || f->str == H)
@@ -977,7 +978,7 @@ drawtext(void *fp, int op)
 	s = checkimage(f->src);
 	font = checkfont(f->font);
 	if(d->display!=s->display || d->display!=font->display)
-		return;
+		goto Return;
 	locked = lockdisplay(d->display);
 	if(str->len >= 0)
 		pt = stringnop(d, IPOINT(f->p), s, IPOINT(f->sp), font, str->Sascii, str->len, op);
