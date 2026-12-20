@@ -10,11 +10,11 @@
 enum { JitMaxBytes = 512, JitBlockMax = 16 };
 enum { JitLinear, JitBranch, JitGuard, JitSingle };
 enum { JitGuardFailed = 2 };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256 };
 typedef struct JitEmit JitEmit;
 struct JitEmit {
 	uchar w[JitMaxBytes];
-	int n, kind, features;
+	int n, kind, features, storelen;
 	uint fp, mp;
 };
 
@@ -62,16 +62,16 @@ jrawmem(JitEmit *e, int base, intptr off, int size, int reg, int store)
 }
 
 static int
-jitmem(JitEmit *e, int mode, intptr off, int size, int reg, int store)
+jitbase(JitEmit *e, int mode, intptr off, int size, int store)
 {
 	int base;
 	uint end;
 
 	if(mode != AFP && mode != AMP)
-		return 0;
+		return -1;
 	if(off < 0 || off % size || (uintptr)off / size > 4095 ||
 	   (store && mode == AFP && off < sizeof(Frame)))
-		return 0;
+		return -1;
 	end = off + size;
 	if(mode == AFP){
 		base = Jcx;
@@ -80,6 +80,15 @@ jitmem(JitEmit *e, int mode, intptr off, int size, int reg, int store)
 		base = Jdx;
 		if(e->mp < end) e->mp = end;
 	}
+	return base;
+}
+
+static int
+jitmem(JitEmit *e, int mode, intptr off, int size, int reg, int store)
+{
+	int base = jitbase(e, mode, off, size, store);
+	if(base < 0)
+		return 0;
 	jrawmem(e, base, off, size, reg, store);
 	return 1;
 }
@@ -495,4 +504,336 @@ jitemit(Inst *i, JitEmit *e)
 		e->n += pc.n;
 	}
 	return e->n;
+}
+
+/*
+ * Write-through one-value cache for direct scalar/real chains. RAX or XMM0
+ * holds the preceding instruction's exact stored value. Every store is
+ * materialized before the next instruction, including before any FP trap.
+ * Unsupported/indirect instructions clear the cache. A suffix that consumes
+ * the cached value gets its own reload trampoline; fallthrough skips it.
+ */
+enum { JitCacheInt = 1, JitCacheReal };
+typedef struct JitCache JitCache;
+struct JitCache {
+	int kind, mode;
+	intptr off;
+};
+
+static int
+jitcachematch(JitCache *c, int kind, int mode, intptr off)
+{
+	return c->kind == kind && c->mode == mode && c->off == off;
+}
+
+/* Compact ModRM displacement for frame/module bases, no SIB. */
+static void
+jdispmem(JitEmit *e, int base, intptr off, int reg)
+{
+	int mod = off == 0 ? 0 : off >= -128 && off <= 127 ? 1 : 2;
+	jb(e, (mod<<6) | ((reg&7)<<3) | (base&7));
+	if(mod)
+		jimm(e, off, mod == 1 ? 1 : 4);
+}
+
+static void
+jitgmem(JitEmit *e, int base, intptr off, int op)
+{
+	jb(e, 0x48);
+	if(op > 255)
+		jb(e, op>>8);
+	jb(e, op);
+	jdispmem(e, base, off, Jax);
+}
+
+/* MOVSD / scalar SSE2 operations with m64 and volatile XMM0. */
+static void
+jitxmemreg(JitEmit *e, int base, intptr off, int prefix, int op, int reg)
+{
+	jb(e, prefix); jb(e, 0x0f); jb(e, op);
+	jdispmem(e, base, off, reg);
+}
+static void
+jitxmem(JitEmit *e, int base, intptr off, int op)
+{
+	jitxmemreg(e, base, off, 0xf2, op, 0);
+}
+
+static int
+jitfastload(JitEmit *e, int kind, int mode, intptr off, JitCache *in, JitCache *reload)
+{
+	int base;
+
+	if(mode == AIMM){
+		jitload(e, mode, off, 8, Jax);
+		if(kind == JitCacheReal)
+			jmovx(e, 0, Jax, 1);
+		return 1;
+	}
+	base = jitbase(e, mode, off, 8, 0);
+	if(base < 0)
+		return 0;
+	if(jitcachematch(in, kind, mode, off)){
+		*reload = *in;
+		e->features |= JitReuse;
+	}else if(kind == JitCacheReal)
+		jitxmem(e, base, off, 0x10);
+	else
+		jitgmem(e, base, off, 0x8b);
+	return 1;
+}
+
+/* Full-width scalar branches use CMP r64,m64/imm32; reuse a preceding
+ * integer result on either side by reversing the signed condition. */
+static int
+jitfastintbranch(Inst *i, JitEmit *e, JitCache *in, JitCache *reload)
+{
+	int cc, lm, rm, base, n;
+	intptr lo, ro;
+
+	if(UDST(i->add) != AIMM)
+		return 0;
+	switch(i->op){
+	case IBEQW: case IBEQL: cc = 4; break;
+	case IBNEW: case IBNEL: cc = 5; break;
+	case IBLTW: case IBLTL: cc = 12; break;
+	case IBLEW: case IBLEL: cc = 14; break;
+	case IBGTW: case IBGTL: cc = 15; break;
+	case IBGEW: case IBGEL: cc = 13; break;
+	default: return 0;
+	}
+	lm = USRC(i->add); lo = i->s.imm;
+	switch(i->add & ARM){
+	case AXINF: rm = AFP; ro = i->reg; break;
+	case AXINM: rm = AMP; ro = i->reg; break;
+	case AXIMM: rm = AIMM; ro = (short)i->reg; break;
+	default: return 0;
+	}
+	if(jitcachematch(in, JitCacheInt, rm, ro) &&
+	   !jitcachematch(in, JitCacheInt, lm, lo)){
+		int m = lm; intptr o = lo;
+		lm = rm; lo = ro; rm = m; ro = o;
+		if(cc >= 12) cc ^= 3;
+	}
+	if(!jitfastload(e, JitCacheInt, lm, lo, in, reload))
+		return 0;
+	if(rm != AIMM){
+		base = jitbase(e, rm, ro, 8, 0);
+		if(base < 0)
+			return 0;
+		jitgmem(e, base, ro, 0x3b);
+		e->features |= JitMemOperands;
+	}else if(ro >= -2147483647LL-1 && ro <= 2147483647LL){
+		n = ro >= -128 && ro <= 127 ? 1 : 4;
+		jb(e, 0x48); jb(e, n == 1 ? 0x83 : 0x81);
+		jb(e, 0xf8); jimm(e, ro, n);
+	}else{
+		jitload(e, rm, ro, 8, J8);
+		jreg(e, 0x39, Jax, J8);
+	}
+	jb(e, 0x0f); jb(e, 0x90|cc); jb(e, 0xc0);
+	jb(e, 0x0f); jb(e, 0xb6); jb(e, 0xc0);
+	e->kind = JitBranch;
+	e->features |= JitBranches;
+	return e->n;
+}
+
+/* Direct ordered/unordered real comparisons with SSE memory operands.
+ * Operand ordering matches jitbranch, including swapped less relations.
+ * If the right operand is already in XMM0, load the left into XMM1. */
+static int
+jitfastbranch(Inst *i, JitEmit *e, JitCache *in, JitCache *reload)
+{
+	int cc, swap, lm, rm, lb, rb, op;
+	intptr lo, ro;
+
+	if(UDST(i->add) != AIMM)
+		return 0;
+	swap = 0;
+	switch(i->op){
+	case IBEQF: cc = 4; break;
+	case IBNEF: cc = 5; break;
+	case IBLTF: cc = 7; swap = 1; break;
+	case IBLEF: cc = 3; swap = 1; break;
+	case IBGTF: cc = 7; break;
+	case IBGEF: cc = 3; break;
+	default: return 0;
+	}
+	lm = USRC(i->add); lo = i->s.imm;
+	switch(i->add & ARM){
+	case AXINF: rm = AFP; break;
+	case AXINM: rm = AMP; break;
+	default: return 0;
+	}
+	ro = i->reg;
+	if(swap){
+		int m = lm; intptr o = lo;
+		lm = rm; lo = ro; rm = m; ro = o;
+	}
+	lb = jitbase(e, lm, lo, 8, 0);
+	rb = jitbase(e, rm, ro, 8, 0);
+	if(lb < 0 || rb < 0)
+		return 0;
+	jitfpc(e, i);
+	op = cc == 4 || cc == 5 ? 0x2e : 0x2f;
+	if(jitcachematch(in, JitCacheReal, rm, ro)){
+		*reload = *in;
+		e->features |= JitReuse;
+		jitxmemreg(e, lb, lo, 0xf2, 0x10, 1);
+		jb(e, 0x66); jb(e, 0x0f); jb(e, op); jb(e, 0xc8);
+	}else{
+		if(!jitfastload(e, JitCacheReal, lm, lo, in, reload))
+			return 0;
+		jitxmemreg(e, rb, ro, 0x66, op, 0);
+		e->features |= JitMemOperands;
+	}
+	jb(e, 0x0f); jb(e, 0x90|cc); jb(e, 0xc0);
+	if(cc == 4 || cc == 5){
+		jb(e, 0x41); jb(e, 0x0f); jb(e, cc == 4 ? 0x9b : 0x9a); jb(e, 0xc0);
+		jb(e, 0x44); jb(e, cc == 4 ? 0x20 : 0x08); jb(e, 0xc0);
+	}
+	jb(e, 0x0f); jb(e, 0xb6); jb(e, 0xc0);
+	e->kind = JitBranch;
+	e->features |= JitBranches|JitReals;
+	return e->n;
+}
+
+/* Only direct full-width operations qualify. The ordinary encoder remains
+ * the reference path for guarded operations, narrow values and conversions.
+ * For binary instructions load the middle first (or retain it), then use a
+ * direct memory or sign-extended immediate source. Neither direct operand
+ * has side effects. Alias cases are safe since stores occur last. */
+static int
+jitfast(Inst *i, JitEmit *e, JitCache *in, JitCache *out, JitCache *reload)
+{
+	int kind, op, group, unary, sm, mm, dm, db, sb, v;
+	intptr so, mo;
+
+	memset(e, 0, sizeof *e);
+	memset(out, 0, sizeof *out);
+	memset(reload, 0, sizeof *reload);
+	if(jitfastbranch(i, e, in, reload))
+		return e->n;
+	memset(e, 0, sizeof *e);
+	memset(reload, 0, sizeof *reload);
+	if(jitfastintbranch(i, e, in, reload))
+		return e->n;
+	memset(e, 0, sizeof *e);
+	memset(reload, 0, sizeof *reload);
+	kind = JitCacheInt;
+	group = -1;
+	unary = 0;
+	switch(i->op){
+	case IMOVW: case IMOVL: case ICVTLW: case ICVTWL:
+		unary = 1; op = 0; break;
+	case IMOVF: kind = JitCacheReal; unary = 1; op = 0; break;
+	case IADDW: case IADDL: op = 0x03; group = 0; break;
+	case ISUBW: case ISUBL: op = 0x2b; group = 5; break;
+	case IMULW: case IMULL: op = 0x0faf; break;
+	case IANDW: case IANDL: op = 0x23; group = 4; break;
+	case IORW: case IORL: op = 0x0b; group = 1; break;
+	case IXORW: case IXORL: op = 0x33; group = 6; break;
+	case IADDF: kind = JitCacheReal; op = 0x58; break;
+	case ISUBF: kind = JitCacheReal; op = 0x5c; break;
+	case IMULF: kind = JitCacheReal; op = 0x59; break;
+	case IDIVF: kind = JitCacheReal; op = 0x5e; break;
+	default: return 0;
+	}
+	sm = USRC(i->add);
+	dm = UDST(i->add);
+	so = i->s.imm;
+	db = jitbase(e, dm, i->d.imm, 8, 1);
+	if(db < 0 || (sm != AIMM && sm != AFP && sm != AMP))
+		return 0;
+	if(unary){
+		if(!jitfastload(e, kind, sm, so, in, reload))
+			return 0;
+	}else{
+		switch(i->add & ARM){
+		case AXNON: mm = dm; mo = i->d.imm; break;
+		case AXIMM: mm = AIMM; mo = (short)i->reg; break;
+		case AXINF: mm = AFP; mo = i->reg; break;
+		case AXINM: mm = AMP; mo = i->reg; break;
+		default: return 0;
+		}
+		if(!jitfastload(e, kind, mm, mo, in, reload))
+			return 0;
+		if(kind == JitCacheReal)
+			jitfpc(e, i);
+		if(sm != AIMM){
+			sb = jitbase(e, sm, so, 8, 0);
+			if(sb < 0)
+				return 0;
+			if(kind == JitCacheReal)
+				jitxmem(e, sb, so, op);
+			else
+				jitgmem(e, sb, so, op);
+			e->features |= JitMemOperands;
+		}else if(kind == JitCacheReal){
+			jitload(e, sm, so, 8, J8);
+			jmovx(e, 1, J8, 1);
+			jb(e, 0xf2); jb(e, 0x0f); jb(e, op); jb(e, 0xc1);
+		}else if(so >= -2147483647LL-1 && so <= 2147483647LL){
+			v = so >= -128 && so <= 127 ? 1 : 4;
+			jb(e, 0x48);
+			jb(e, group < 0 ? (v == 1 ? 0x6b : 0x69) : (v == 1 ? 0x83 : 0x81));
+			jb(e, 0xc0 | (group < 0 ? 0 : group<<3));
+			jimm(e, so, v);
+		}else{
+			jitload(e, sm, so, 8, J8);
+			/* Same register-destination opcode as the memory form. */
+			jb(e, 0x49);
+			if(op > 255) jb(e, op>>8);
+			jb(e, op); jb(e, 0xc0);
+		}
+	}
+	e->storelen = e->n;
+	if(kind == JitCacheReal){
+		jitxmem(e, db, i->d.imm, 0x11);
+		/* MOVF is only a bit copy, but arithmetic needs the PC above. */
+		if(!unary)
+			e->features |= JitReals;
+	}else
+		jitgmem(e, db, i->d.imm, 0x89);
+	e->storelen = e->n-e->storelen;
+	out->kind = kind;
+	out->mode = dm;
+	out->off = i->d.imm;
+	return e->n;
+}
+
+/* Independently callable suffix: reload the only live cached value from
+ * its validated direct slot, then jump back to the shared instruction.
+ * delta is the body entry offset relative to the start of this stub. */
+static void
+jitcachestub(JitEmit *e, JitCache *c, intptr delta)
+{
+	int base = c->mode == AFP ? Jcx : Jdx;
+
+	memset(e, 0, sizeof *e);
+	jb(e, 0xf3); jb(e, 0x0f); jb(e, 0x1e); jb(e, 0xfa);
+	if(c->kind == JitCacheReal)
+		jitxmem(e, base, c->off, 0x10);
+	else
+		jitgmem(e, base, c->off, 0x8b);
+	jb(e, 0xe9);
+	jimm(e, delta-e->n-4, 4);
+}
+
+/* A previous write can be skipped only when this direct, nontrapping
+ * integer op consumes it from RAX and overwrites exactly the same slot.
+ * Reject a separate memory source alias. No FP/guard/branch can cross
+ * this pair; suffix entry still obtains the original value from memory. */
+static int
+jitcanomit(Inst *i, JitCache *reload, JitCache *out)
+{
+	if(reload->kind != JitCacheInt ||
+	   !jitcachematch(out, JitCacheInt, reload->mode, reload->off))
+		return 0;
+	switch(i->op){
+	case IMOVW: case IMOVL: case ICVTLW: case ICVTWL:
+		return 1; /* sole source was cached */
+	default:
+		return USRC(i->add) != reload->mode || i->s.imm != reload->off;
+	}
 }

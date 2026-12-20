@@ -44,6 +44,8 @@ struct JitEntry {
 	int kind, features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	int ownfeatures;
+	uint shortoff, shortfp, shortmp; /* compact singleton, offset plus one */
+	int shortfeatures;
 #endif
 	Inst *target;   /* validated Dis target of a branch terminator */
 };
@@ -51,7 +53,7 @@ struct JitModule {
 	int slot, slots;
 	int reported, features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	int fused, partial;
+	int fused, partial, shortreported;
 #endif
 	JitEntry entry[1];
 };
@@ -66,6 +68,11 @@ static uchar *arena;
 static uchar occupied[JitSlots];
 static usize slotsize = JitSlot;
 static int nslots = JitSlots;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Keep the verified fused backend as default until the experimental code
+ * selection has a reproducible gain on native Windows. Read once per VM. */
+static int jitoptimize;
+#endif
 
 int
 hostjitinit(void)
@@ -77,6 +84,12 @@ hostjitinit(void)
 
 	if(arena != nil)
 		return 1;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	{
+		char *opt = getenv("INFERNO_WIN_JIT_CACHE");
+		jitoptimize = opt != nil && strcmp(opt, "1") == 0;
+	}
+#endif
 #ifdef NT_AMD64
 	pagesize = winjitpagesize();
 	if(pagesize <= 0 || pagesize > JitArenaSize)
@@ -176,8 +189,9 @@ jitencode(Module *m, int index, JitEmit *e)
 /*
  * Compile maximal short runs of supported scalar instructions.
  * Generate an entry for every Dis PC in a run: a jump into the middle of a
- * block starts that suffix, not the preceding instructions.  Unsupported
- * operations, short remaining quanta or out-of-range operands use the VM.
+ * block starts that suffix, not the preceding instructions. Compact AMD64
+ * direct ops also have a singleton for a short remaining quantum. Other
+ * unsupported or out-of-range operands use the VM.
  */
 int
 hostjitcompile(Module *m)
@@ -188,6 +202,11 @@ hostjitcompile(Module *m)
 	JitUnit *buf;
 	usize words, pos, size;
 	JitEmit e;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	JitEmit fast;
+	JitCache cache, next, empty, single, restore, reload[JitBlockMax];
+	int prevstore;
+#endif
 	JitEntry *b;
 	JitModule *j;
 
@@ -203,7 +222,7 @@ hostjitcompile(Module *m)
 		if(jitencode(m, i, &e))
 			words += e.n+nelem(jitpad)+1
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-				+2  /* non-branch epilogue: xor eax,eax */
+				+(jitoptimize ? 128 : 2) /* epilogue and optional stubs */
 #endif
 				;
 	if(words == 0)
@@ -223,6 +242,10 @@ hostjitcompile(Module *m)
 		n = 0;
 		kind = JitLinear;
 		target = nil;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		memset(&cache, 0, sizeof cache);
+		prevstore = 0;
+#endif
 		while(i < m->nprog && n < JitBlockMax && jitencode(m, i, &e)){
 			/* ARM64 retains standalone guards. AMD64 can return the
 			 * completed prefix using the failing instruction's PC. */
@@ -233,6 +256,23 @@ hostjitcompile(Module *m)
 			   (e.features & JitReals)))
 #endif
 				break;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			/* The normal lowering is still the validity reference.
+			 * Use the direct path only when it is supported and bounded. */
+			if(jitoptimize && jitfast(m->prog+i, &fast, &cache, &next, &reload[n]) &&
+			   fast.n <= e.n+16){
+				e = fast;
+				if(prevstore && jitcanomit(m->prog+i, &reload[n], &next)){
+					pos -= prevstore;
+					e.features |= JitStoreElide;
+				}
+				cache = next;
+			}else{
+				memset(&cache, 0, sizeof cache);
+				memset(&reload[n], 0, sizeof reload[n]);
+			}
+			prevstore = e.storelen;
+#endif
 			b = &j->entry[i];
 			b->off = pos*sizeof(JitUnit);
 			b->fp = e.fp;
@@ -269,6 +309,48 @@ hostjitcompile(Module *m)
 		}
 #endif
 		buf[pos++] = JitRet;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		/* External entries into a reused instruction reconstruct its
+		 * one live value; ordinary fallthrough skips the trampoline. */
+		for(k = first; k < i; k++){
+			if(!reload[k-first].kind)
+				continue;
+			b = &j->entry[k];
+			jitcachestub(&e, &reload[k-first], (intptr)b->off-(intptr)pos);
+			if(e.n > 24 || pos+e.n > words){
+				free(buf);
+				free(j);
+				return 0;
+			}
+			b->off = pos;
+			memmove(buf+pos, e.w, e.n);
+			pos += e.n;
+		}
+		/* Compact direct operations also have an independent singleton
+		 * for the last few instructions of a scheduler quantum. Avoid a
+		 * costly duplicate of complex/guarded instructions. */
+		memset(&empty, 0, sizeof empty);
+		for(k = first; jitoptimize && k < i-1; k++){
+			if(!jitfast(m->prog+k, &fast, &empty, &single, &restore) ||
+			   fast.kind != JitLinear || fast.n > 60)
+				continue;
+			if(pos+nelem(jitpad)+fast.n+3 > words){
+				free(buf);
+				free(j);
+				return 0;
+			}
+			b = &j->entry[k];
+			b->shortoff = pos+1;
+			b->shortfp = fast.fp;
+			b->shortmp = fast.mp;
+			b->shortfeatures = fast.features;
+			memmove(buf+pos, jitpad, sizeof(jitpad));
+			pos += nelem(jitpad);
+			memmove(buf+pos, fast.w, fast.n);
+			pos += fast.n;
+			buf[pos++] = 0x31; buf[pos++] = 0xc0; buf[pos++] = JitRet;
+		}
+#endif
 		fp = mp = 0;
 		features = 0;
 		for(k = i-1; k >= first; k--){
@@ -345,37 +427,54 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 	JitFn fn;
 	uintptr result;
 	int features, done;
+	uint off, fp, mp;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	int shortentry = 0, failed = 0;
+#endif
 
 	j = m->jit;
 	if(j == nil || index < 0 || index >= m->nprog)
 		return 0;
 	b = &j->entry[index];
-	if(b->n == 0 || b->n > budget)
+	if(b->n == 0 || budget <= 0)
 		return 0;
-	if(b->fp != 0){
+	done = b->n;
+	off = b->off; fp = b->fp; mp = b->mp;
+	if(done > budget){
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(!b->shortoff)
+			return 0;
+		shortentry = 1;
+		done = 1;
+		off = b->shortoff-1; fp = b->shortfp; mp = b->shortmp;
+#else
+		return 0;
+#endif
+	}
+	if(fp != 0){
 		f = (Frame*)R.FP;
 		if(f == nil)
 			return 0;
 		t = f->t;
 		if(t == nil)
 			t = SEXTYPE(f)->reg.TR;
-		if(t == nil || t->size < b->fp)
+		if(t == nil || t->size < fp)
 			return 0;
 	}
-	if(b->mp != 0){
+	if(mp != 0){
 		if(R.MP == nil || R.MP == H)
 			return 0;
 		t = D2H(R.MP)->t;
-		if(t == nil || t->size < b->mp)
+		if(t == nil || t->size < mp)
 			return 0;
 	}
-	fn = (JitFn)(arena+j->slot*slotsize+b->off);
-	done = b->n;
+	fn = (JitFn)(arena+j->slot*slotsize+off);
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	/* R9 remains live, and each guarded or FP operation publishes its
 	 * precise post-instruction PC. 2 is reserved for a failed guard. */
 	result = fn(R.FP, R.MP, nil, &R.PC);
 	if(result == JitGuardFailed){
+		failed = 1;
 		done = R.PC-(m->prog+index)-1;
 		R.PC = m->prog+index;
 		if(done <= 0)
@@ -402,7 +501,13 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 	if(cflag > 1){
 		features = b->features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-		if(done < b->n){
+		if(shortentry){
+			features = b->shortfeatures;
+			if(!j->shortreported){
+				j->shortreported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native short quantum executed\n", m->name);
+			}
+		}else if(done < b->n){
 			int k;
 			features = 0;
 			for(k = 0; k < done; k++)
@@ -413,7 +518,7 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			j->fused = 1;
 			print(HOSTJIT_ARCH " JIT: %s native array block fused\n", m->name);
 		}
-		if(!j->partial && done < b->n){
+		if(!j->partial && failed && done < b->n){
 			j->partial = 1;
 			print(HOSTJIT_ARCH " JIT: %s native partial block fallback\n", m->name);
 		}
@@ -433,6 +538,12 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			print(HOSTJIT_ARCH " JIT: %s native array index executed\n", m->name);
 		if(features & JitIndirect)
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
+		if(features & JitReuse)
+			print(HOSTJIT_ARCH " JIT: %s native register reuse executed\n", m->name);
+		if(features & JitMemOperands)
+			print(HOSTJIT_ARCH " JIT: %s native memory operands executed\n", m->name);
+		if(features & JitStoreElide)
+			print(HOSTJIT_ARCH " JIT: %s native redundant store removed\n", m->name);
 #endif
 	}
 	return done;

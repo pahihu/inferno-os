@@ -206,6 +206,8 @@ To repeat timings in a built or extracted tree:
 
 ```sh
 tests/hosted64/benchmark.sh 5
+# Longer timings, useful for the coarse Windows clock:
+tests/hosted64/benchmark.sh 5 10
 ```
 
 Three deterministic workloads (scalar, real, array/scalar) run two
@@ -260,6 +262,17 @@ for the raw measurements and tested revision.
   stderr every million instructions and at top-level Dis returns/exits.
   Each opcode row contains interpreted dispatches then completed native
   instructions; profiling is not suitable for timing runs.
+  Experimental register reuse is opt-in via `INFERNO_WIN_JIT_CACHE=1`;
+  the verified fused backend remains the default. Direct full-width scalar
+  and SSE2 chains reuse their preceding result;
+  suffix entry stubs reload it from memory. Only adjacent nontrapping
+  integer overwrites may remove redundant stores; FP stores remain
+  visible for precise exceptions. Compact single-instruction entries
+  cover otherwise short scheduler quanta. Run
+  `tests/hosted64/profile.sh` (headless AMD64 hybrid) for application
+  dependency profiles (cache enabled by default), including Polyhedra, Tk and in-Dis Limbo
+  compilation. Do not execute Dis objects produced by the unqualified
+  in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto
   need further regression coverage. This is a port candidate, not a production

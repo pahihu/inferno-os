@@ -33,24 +33,51 @@ check(int ok, char *message)
 }
 
 static uintptr
-run(Inst *inst, int n)
+runfrom(Inst *inst, int n, int start)
 {
-	JitEmit e;
-	uchar buf[JitBlockMax*JitMaxBytes+16] = {0xf3, 0x0f, 0x1e, 0xfa}, *p = buf+4;
-	int k;
+	JitEmit e, fast;
+	JitCache cache, next, reload[JitBlockMax];
+	int off[JitBlockMax];
+	uchar buf[JitBlockMax*(JitMaxBytes+32)+16] = {0xf3, 0x0f, 0x1e, 0xfa}, *p = buf+4;
+	int k, prevstore = 0;
 
+	memset(&cache, 0, sizeof cache);
 	for(k = 0; k < n; k++){
 		if(!jitemit(inst+k, &e)){
 			check(0, "missing native lowering");
 			return 0;
 		}
+		memset(&next, 0, sizeof next);
+		memset(&reload[k], 0, sizeof reload[k]);
+		if(jitfast(inst+k, &fast, &cache, &next, &reload[k])){
+			e = fast;
+			if(prevstore && jitcanomit(inst+k, &reload[k], &next))
+				p -= prevstore;
+		}else
+			memset(&reload[k], 0, sizeof reload[k]);
+		prevstore = e.storelen;
+		cache = next;
+		off[k] = p-buf-4;
+		if(k){
+			off[k] = p-buf;
+			memcpy(p, buf, 4);
+			p += 4;
+		}
 		memmove(p, e.w, e.n);
 		p += e.n;
 	}
+
 	if(e.kind != JitBranch){
 		*p++ = 0x31; *p++ = 0xc0; /* production non-branch epilogue */
 	}
 	*p++ = 0xc3;
+	if(reload[start].kind){
+		int body = off[start];
+		off[start] = p-buf;
+		jitcachestub(&e, &reload[start], body-off[start]);
+		memmove(p, e.w, e.n);
+		p += e.n;
+	}
 #ifdef _WIN64
 	if(!winjitpublish(code, pagesize, buf, p-buf)){
 		check(0, "publish RX");
@@ -68,12 +95,18 @@ run(Inst *inst, int n)
 	}
 #endif
 	{
-		uintptr r = ((Fn)code)((uchar*)frame, (uchar*)data, nil, &faultpc);
+		uintptr r = ((Fn)(code+off[start]))((uchar*)frame, (uchar*)data, nil, &faultpc);
 #ifdef _WIN64
 		check(winjitdecommit(code, pagesize), "decommit");
 #endif
 		return r;
 	}
+}
+
+static uintptr
+run(Inst *inst, int n)
+{
+	return runfrom(inst, n, 0);
 }
 
 static uintptr
@@ -390,6 +423,95 @@ fusiontests(void)
 	      "indirect guard stops before following FP");
 }
 
+static void
+cachetests(void)
+{
+	Inst i[3];
+	JitEmit e;
+	JitCache empty, prev, next, reload;
+
+	memset(i, 0, sizeof i);
+	memset(&empty, 0, sizeof empty);
+	i[0].op = IADDW;
+	i[0].add = SRC(AIMM)|DST(AFP)|AXINF;
+	i[0].s.imm = 7;
+	i[0].reg = 80;
+	i[0].d.ind = 64;
+	i[1].op = IMULW;
+	i[1].add = SRC(AIMM)|DST(AFP)|AXINF;
+	i[1].s.imm = 3;
+	i[1].reg = 64;
+	i[1].d.ind = 72;
+	check(jitfast(i, &e, &empty, &prev, &reload) && prev.kind,
+	      "scalar fast path");
+	check(jitfast(i+1, &e, &prev, &next, &reload) && reload.kind &&
+	      (e.features & JitReuse), "scalar cached middle");
+	frame[10] = 5;
+	run(i, 2);
+	check(frame[8] == 12 && frame[9] == 36, "write-through scalar reuse");
+	frame[8] = 9;
+	runfrom(i, 2, 1);
+	check(frame[8] == 9 && frame[9] == 27, "scalar suffix reload");
+	i[1].d.ind = 64;
+	check(jitfast(i+1, &e, &prev, &next, &reload) &&
+	      jitcanomit(i+1, &reload, &next), "redundant store proof");
+	run(i, 2);
+	check(frame[8] == 36, "overwrite after elided store");
+	frame[8] = 8;
+	runfrom(i, 2, 1);
+	check(frame[8] == 24, "standalone entry after elided store");
+	i[1].add = SRC(AFP)|DST(AFP)|AXINF;
+	i[1].s.ind = 64;
+	check(jitfast(i+1, &e, &prev, &next, &reload) &&
+	      !jitcanomit(i+1, &reload, &next), "source alias prevents elision");
+	run(i, 2);
+	check(frame[8] == 144, "source alias sees first write");
+	i[1].d.ind = 72;
+	i[0].op = IADDF;
+	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[0].s.ind = 16;
+	i[1].op = IMULF;
+	i[1].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[1].s.ind = 24;
+	data[2] = bits(2.0);
+	data[3] = bits(4.0);
+	frame[10] = bits(3.0);
+	check(jitfast(i, &e, &empty, &prev, &reload) &&
+	      (e.features & JitMemOperands), "SSE direct memory arithmetic");
+	check(jitfast(i+1, &e, &prev, &next, &reload) && reload.kind &&
+	      (e.features & JitReuse), "SSE cached middle");
+	run(i, 2);
+	check(frame[8] == bits(5.0) && frame[9] == bits(20.0) &&
+	      faultpc == i+2, "SSE write-through reuse and PC");
+	frame[8] = bits(7.0);
+	runfrom(i, 2, 1);
+	check(frame[8] == bits(7.0) && frame[9] == bits(28.0) &&
+	      faultpc == i+2, "SSE suffix reload");
+	/* Source aliases the destination; all reads precede the store. */
+	i[1].s.ind = 72;
+	i[1].add = SRC(AFP)|DST(AFP)|AXINF;
+	frame[9] = bits(2.0);
+	runfrom(i, 2, 1);
+	check(frame[9] == bits(14.0), "SSE destination alias");
+	i[2].op = IBGTF;
+	i[2].add = SRC(AMP)|DST(AIMM)|AXINF;
+	i[2].s.ind = 32;
+	i[2].reg = 72;
+	data[4] = bits(30.0);
+	i[1].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[1].s.ind = 24;
+	check(run(i, 3) == 1 && faultpc == i+3, "cached SSE comparison");
+	frame[9] = bits(40.0);
+	check(runfrom(i, 3, 2) == 0, "SSE comparison suffix");
+	frame[9] = bits(NAN);
+	{
+		uint csr = _mm_getcsr();
+		_mm_setcsr(csr | 0x1f80);
+		check(runfrom(i, 3, 2) == 0, "cached ordered comparison rejects NaN");
+		_mm_setcsr(csr);
+	}
+}
+
 int
 main(void)
 {
@@ -487,6 +609,7 @@ main(void)
 #endif
 	arraytests();
 	fusiontests();
+	cachetests();
 	i[0].op = IFRAME;
 	check(!jitemit(i, &e), "frame allocation boundary");
 	i[0].op = IMOVW;

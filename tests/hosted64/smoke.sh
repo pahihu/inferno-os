@@ -128,6 +128,16 @@ case "$platform" in
 esac
 if [ -n "$jitarch" ]; then
     if [ "$jitarch" = AMD64 ]; then
+        # The cache backend is experimental; test it explicitly, and also
+        # verify that the default reference path retains its old behavior.
+        export INFERNO_WIN_JIT_CACHE=1
+        ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
+        printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+        if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
+            echo 'experimental cache unexpectedly active in reference mode' >&2
+            exit 1
+        fi
+        printf '%s\n' 'HOSTED64-AMD64-JIT-CACHE-OPT-OUT PASS'
         out=$("$emu" -v -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$out" | grep -E ' main .* interp$'
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
@@ -144,6 +154,8 @@ if [ -n "$jitarch" ]; then
     done
     printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
     if [ "$jitarch" = AMD64 ]; then
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: Arm64JitProbe native register reuse executed'
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: Arm64JitProbe native memory operands executed'
         "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-array-probe.dis" tests/hosted64/jit-array-probe.b
         out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-array-probe.dis </dev/null)
         test "$out" = "HOSTED64-JIT-ARRAY PASS"
@@ -161,6 +173,14 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE cvtfw [0-9]+ [1-9][0-9]*$'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE cvtfl [0-9]+ [1-9][0-9]*$'
         printf '%s\n' 'HOSTED64-AMD64-JIT-PROFILE PASS'
+        "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-cache-probe.dis" tests/hosted64/jit-bench.b
+        out=$("$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-cache-probe.dis </dev/null)
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: Bench native redundant store removed'
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: Bench native short quantum executed'
+        printf '%s\n' "$out" | grep -E '^BENCH scalar [0-9]+ 46638$'
+        printf '%s\n' "$out" | grep -E '^BENCH real [0-9]+ 4091$'
+        printf '%s\n' "$out" | grep -E '^BENCH mixed [0-9]+ 152384$'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-CACHE PASS'
     fi
     if [ "$platform" = Nt/amd64 ]; then
         "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-win-fp-env.dis" tests/hosted64/jit-win-fp-env.b

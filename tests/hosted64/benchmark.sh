@@ -11,7 +11,9 @@ MINGW*_NT-*/x86_64|MSYS_NT-*/x86_64) platform=Nt/amd64;;
 *) echo "benchmark supports hosted Linux AMD64/ARM64, Windows AMD64 and Apple Silicon" >&2; exit 1;;
 esac
 reps=${1:-5}
-case "$reps" in 3|5|7|9) ;; *) echo "usage: $0 [3|5|7|9]" >&2; exit 1;; esac
+batches=${2:-1}
+case "$reps" in 3|5|7|9) ;; *) echo "usage: $0 [3|5|7|9] [1|5|10|20]" >&2; exit 1;; esac
+case "$batches" in 1|5|10|20) ;; *) echo "usage: $0 [3|5|7|9] [1|5|10|20]" >&2; exit 1;; esac
 exe=
 if [ "$platform" = Nt/amd64 ]; then
     ROOT=$(cygpath -m "$ROOT")
@@ -23,10 +25,16 @@ emu="$bin/emu$exe"
 if [ -x "$bin/emu-headless$exe" ]; then emu="$bin/emu-headless$exe"; fi
 unset EMU
 mkdir -p tmp
-"$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-bench.dis" tests/hosted64/jit-bench.b
+# Repeating the same workload preserves its known checksum while increasing
+# timing resolution on Windows' coarse millisecond clock.
+sed "s/^Repeats: con 1;$/Repeats: con $batches;/" tests/hosted64/jit-bench.b > tmp/hosted64-jit-bench-source.b
+"$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-bench.dis" tmp/hosted64-jit-bench-source.b
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 printf 'Inferno hosted64 benchmark: %s\n' "$platform"
+if [ "$platform" = Nt/amd64 ] || [ "${INFERNO_TEST_WIN_AMD64_JIT:-0}" = 1 ]; then
+    printf 'Experimental AMD64 cache: %s\n' "${INFERNO_WIN_JIT_CACHE:-0}"
+fi
 uname -a
 if [ "$platform" = MacOSX/arm64 ]; then
     sw_vers
@@ -44,7 +52,7 @@ else
         grep -m1 'model name' /proc/cpuinfo || :
     fi
 fi
-printf '2,000,000 iterations per workload, %s runs/mode; warmup before timing.\n' "$reps"
+printf '%s iterations per workload (%s batches of 2000000), %s runs/mode; warmup before timing.\n' "$((2000000*batches))" "$batches" "$reps"
 printf 'Elapsed in-Dis milliseconds (includes scheduler, excludes startup/compilation).\n'
 printf 'mode run workload ms checksum\n'
 # Alternate modes to reduce systematic thermal/load bias.

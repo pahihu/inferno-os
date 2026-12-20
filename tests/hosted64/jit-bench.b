@@ -4,6 +4,7 @@ implement Bench;
 include "sys.m";
 Bench: module { init: fn(); };
 N: con 2000000;
+Repeats: con 1;
 sys: Sys;
 
 scalar(n: int): int
@@ -50,12 +51,22 @@ init()
 	floating(10000);
 	mixed(10000);
 	t := sys->millisec();
-	x := scalar(N);
+	x := 0;
+	for(k := 0; k < Repeats; k++){
+		x = scalar(N);
+		if(x != 46638) raise "fail: scalar checksum";
+	}
 	sys->print("BENCH scalar %d %d\n", sys->millisec()-t, x);
 	t = sys->millisec();
-	x = floating(N);
+	for(k = 0; k < Repeats; k++){
+		x = floating(N);
+		if(x != 4091) raise "fail: real checksum";
+	}
 	sys->print("BENCH real %d %d\n", sys->millisec()-t, x);
 	t = sys->millisec();
-	x = mixed(N);
+	for(k = 0; k < Repeats; k++){
+		x = mixed(N);
+		if(x != 152384) raise "fail: mixed checksum";
+	}
 	sys->print("BENCH mixed %d %d\n", sys->millisec()-t, x);
 }

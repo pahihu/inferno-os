@@ -39,7 +39,16 @@
   guarded AMD64 instructions may share blocks only when they preserve R9
   and publish their exact post-instruction PC. Return the completed prefix
   on guard failure, with no replay or scheduling-quanta loss. Resolve guarded
-  indirect destinations before FP side effects; never infer a heap header from an
+  indirect destinations before FP side effects. Cached registers must be
+  reconstructed at independently callable suffix entries. The experimental
+  cache optimizer is opt-in via INFERNO_WIN_JIT_CACHE=1 until native Windows
+  benchmarks justify changing the default. Elide a store
+  only for a proven nontrapping direct integer overwrite with no aliasing
+  read; keep every FP store visible before the next possible fault.
+  Compact short-quantum entries must validate their own bounds and commit
+  exactly one instruction. Profile application probes before adding opcodes;
+  never execute output of the unqualified in-Dis Limbo compiler on hosted64.
+  For indirect addressing, never infer a heap header from an
   interior pointer. Keep managed pointer stores and unsupported operations
   in Dis. Require native execution evidence on Windows and use the Linux
   Microsoft-ABI encoder regression for local verification. Test physical
