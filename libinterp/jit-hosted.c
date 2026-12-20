@@ -538,6 +538,10 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			print(HOSTJIT_ARCH " JIT: %s native array index executed\n", m->name);
 		if(features & JitIndirect)
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
+		if(features & JitLea)
+			print(HOSTJIT_ARCH " JIT: %s native address calculation executed\n", m->name);
+		if(features & JitIndirectBranch)
+			print(HOSTJIT_ARCH " JIT: %s native indirect branch executed\n", m->name);
 		if(features & JitReuse)
 			print(HOSTJIT_ARCH " JIT: %s native register reuse executed\n", m->name);
 		if(features & JitMemOperands)

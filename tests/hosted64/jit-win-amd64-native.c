@@ -299,6 +299,46 @@ realtraptest(void)
 	}
 	sigaction(SIGFPE, &old, nil);
 }
+
+static void
+indirectbranchtraptest(void)
+{
+	struct sigaction act, old;
+	static Inst i[2];
+	void *page;
+
+	page = mmap(nil, pagesize, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+	if(page == MAP_FAILED){
+		check(0, "allocate inaccessible comparison operand");
+		return;
+	}
+	memset(&act, 0, sizeof act);
+	act.sa_handler = fptrap;
+	sigemptyset(&act.sa_mask);
+	if(sigaction(SIGSEGV, &act, &old) != 0){
+		check(0, "install indirect branch fault handler");
+		munmap(page, pagesize);
+		return;
+	}
+	memset(i, 0, sizeof i);
+	i[0].op = IADDW;
+	i[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[0].s.imm = 1; i[0].d.ind = 80;
+	i[1].op = IBGEW;
+	i[1].add = SRC(AMP|AIND)|DST(AIMM)|AXIMM;
+	i[1].s.i.f = 16; i[1].s.i.s = 0;
+	data[2] = (uintptr)page;
+	frame[10] = 10;
+	if(sigsetjmp(fpjump, 1) == 0){
+		run(i, 2);
+		check(0, "inaccessible indirect comparison did not fault");
+	}else{
+		check(faultpc == i+2 && frame[10] == 11,
+		      "precise indirect comparison fault PC and no prefix replay");
+	}
+	sigaction(SIGSEGV, &old, nil);
+	munmap(page, pagesize);
+}
 #endif
 
 static void
@@ -512,6 +552,144 @@ cachetests(void)
 	}
 }
 
+/* LEA must store the address, not the contents of the operand. The target
+ * may be a raw interior/return-slot pointer, not a managed reference. */
+static void
+leatests(void)
+{
+	Inst i;
+	JitEmit e;
+	uintptr slots[4] = { 11, 22, 33, 44 };
+
+	memset(&i, 0, sizeof i);
+	i.op = ILEA;
+	i.add = SRC(AFP)|DST(AMP)|AXNON;
+	i.s.ind = 81; /* byte-granular interior address */
+	i.d.ind = 24;
+	frame[10] = 1234;
+	check(run(&i, 1) == 0 && data[3] == (uintptr)((uchar*)frame+81) &&
+	      frame[10] == 1234, "LEA direct frame address");
+	i.add = SRC(AMP)|DST(AFP)|AXNON;
+	i.s.ind = 17;
+	i.d.ind = 64;
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)((uchar*)data+17),
+	      "LEA direct module address");
+	check(jitemit(&i, &e) && e.mp >= 18 && e.fp >= 72,
+	      "LEA source bounds use byte extent; destination pointer width");
+	i.add = SRC(AFP)|DST(AMP|AIND)|AXNON;
+	i.s.ind = 81; i.d.i.f = 16; i.d.i.s = 0;
+	data[2] = (uintptr)slots;
+	check(run(&i, 1) == 0 && slots[0] == (uintptr)((uchar*)frame+81),
+	      "LEA direct source and indirect return slot");
+	i.add = SRC(AMP|AIND)|DST(AFP)|AXNON;
+	i.s.i.f = 16; i.s.i.s = 3; i.d.ind = 64;
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)((uchar*)slots+3),
+	      "LEA indirect source and direct destination");
+	i.add = SRC(AFP|AIND)|DST(AMP|AIND)|AXNON;
+	i.s.i.f = 64; i.s.i.s = 3;
+	i.d.i.f = 16; i.d.i.s = 8;
+	frame[8] = (uintptr)slots;
+	data[2] = (uintptr)slots;
+	check(run(&i, 1) == 0 && slots[1] == (uintptr)((uchar*)slots+3) &&
+	      faultpc == &i+1, "LEA indirect frame source and module destination");
+	i.add = SRC(AMP|AIND)|DST(AFP|AIND)|AXNON;
+	i.s.i.f = 16; i.s.i.s = 16;
+	i.d.i.f = 64; i.d.i.s = 0;
+	check(run(&i, 1) == 0 && slots[0] == (uintptr)&slots[2],
+	      "LEA indirect module source and frame destination");
+	frame[8] = (uintptr)H;
+	check(run(&i, 1) == JitGuardFailed && faultpc == &i+1 &&
+	      slots[0] == (uintptr)&slots[2], "LEA nil destination fallback");
+	frame[8] = (uintptr)slots;
+	data[2] = (uintptr)H;
+	check(run(&i, 1) == JitGuardFailed && slots[0] == (uintptr)&slots[2],
+	      "LEA nil source fallback");
+	data[2] = (uintptr)-8;
+	check(run(&i, 1) == JitGuardFailed && slots[0] == (uintptr)&slots[2],
+	      "LEA source overflow fallback");
+	i.add = SRC(AFP)|DST(AFP)|AXNON;
+	i.s.ind = 80; i.d.ind = 0;
+	check(!jitemit(&i, &e), "LEA direct frame header store rejected");
+	i.add = SRC(AIMM)|DST(AFP)|AXNON;
+	i.s.imm = 123; i.d.ind = 64;
+	check(!jitemit(&i, &e), "LEA address of immediate stays interpreted");
+}
+
+/* Compare every scalar relation under both indirect source bases.
+ * Values cover signed wide integers, unsigned byte and unordered reals. */
+static void
+indirectbranchtests(void)
+{
+	Inst i[2];
+	JitEmit e;
+	uintptr vals[3];
+	uint ops[4][6] = {
+		{IBEQB, IBNEB, IBLTB, IBLEB, IBGTB, IBGEB},
+		{IBEQW, IBNEW, IBLTW, IBLEW, IBGTW, IBGEW},
+		{IBEQL, IBNEL, IBLTL, IBLEL, IBGTL, IBGEL},
+		{IBEQF, IBNEF, IBLTF, IBLEF, IBGTF, IBGEF}
+	};
+	int expected[4][6] = {
+		{0,1,0,0,1,1}, {0,1,1,1,0,0},
+		{0,1,1,1,0,0}, {0,1,0,0,0,0}
+	};
+	int eq[6] = {1,0,0,1,0,1};
+	int base, t, k;
+	uint csr = _mm_getcsr();
+
+	_mm_setcsr((csr | 0x1f80) & ~0x3fU);
+	memset(i, 0, sizeof i);
+	for(base=0; base<2; base++){
+		i[0].add = SRC((base ? AFP : AMP)|AIND)|DST(AIMM)|AXINM;
+		i[0].s.i.f = base ? 64 : 16;
+		i[0].s.i.s = 8;
+		i[0].reg = 32;
+		frame[8] = data[2] = (uintptr)vals;
+		for(t=0; t<4; t++){
+			for(k=0; k<6; k++){
+				i[0].op = ops[t][k];
+				vals[1] = t == 0 ? 200 : t == 3 ? bits(NAN) : (uintptr)(-(1LL<<40));
+				data[4] = t == 0 ? 127 : t == 3 ? bits(1.0) : (uintptr)(1LL<<40);
+				check(jitemit(i, &e) && e.kind == JitBranch &&
+				      (e.features & JitIndirect), "indirect comparison remains branch terminator");
+				check(run(i, 1) == expected[t][k] && faultpc == i+1,
+				      "indirect scalar relation and PC");
+				vals[1] = data[4];
+				check(run(i, 1) == eq[k], "indirect equality boundary");
+			}
+		}
+	}
+	/* Branch after a committed prefix, with immediate and frame middles. */
+	i[0].op = IADDW;
+	i[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[0].s.imm = 1; i[0].d.ind = 80;
+	i[1].op = IBGEW;
+	i[1].add = SRC(AMP|AIND)|DST(AIMM)|AXIMM;
+	i[1].s.i.f = 16; i[1].s.i.s = 8; i[1].reg = (ushort)-3;
+	data[2] = (uintptr)vals; vals[1] = (uintptr)-2; frame[10] = 10;
+	check(run(i, 2) == 1 && frame[10] == 11 && faultpc == i+2,
+	      "indirect branch taken after committed prefix");
+	i[1].add = SRC(AMP|AIND)|DST(AIMM)|AXINF; i[1].reg = 88;
+	frame[11] = (uintptr)-1;
+	check(run(i, 2) == 0 && frame[10] == 12,
+	      "indirect branch fallthrough after committed prefix");
+	data[2] = 0;
+	check(run(i, 2) == JitGuardFailed && frame[10] == 13 && faultpc == i+2,
+	      "failed branch leaves prefix committed, precise retry PC");
+	data[2] = (uintptr)H;
+	check(runfrom(i, 2, 1) == JitGuardFailed && frame[10] == 13 && faultpc == i+2,
+	      "standalone suffix nil branch fallback");
+	data[2] = (uintptr)-4;
+	check(runfrom(i, 2, 1) == JitGuardFailed && faultpc == i+2,
+	      "indirect branch address wrap fallback");
+	data[2] = (uintptr)-12;
+	check(runfrom(i, 2, 1) == JitGuardFailed && faultpc == i+2,
+	      "indirect branch word range wrap fallback");
+	i[1].add = SRC(AMP|AIND)|DST(AMP)|AXINF;
+	check(!jitemit(i+1, &e), "dynamic branch target remains interpreted");
+	_mm_setcsr(csr);
+}
+
 int
 main(void)
 {
@@ -606,10 +784,13 @@ main(void)
 	conversiontests();
 #ifndef _WIN64
 	realtraptest();
+	indirectbranchtraptest();
 #endif
 	arraytests();
 	fusiontests();
 	cachetests();
+	leatests();
+	indirectbranchtests();
 	i[0].op = IFRAME;
 	check(!jitemit(i, &e), "frame allocation boundary");
 	i[0].op = IMOVW;

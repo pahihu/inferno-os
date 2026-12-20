@@ -49,7 +49,10 @@
   exactly one instruction. Profile application probes before adding opcodes;
   never execute output of the unqualified in-Dis Limbo compiler on hosted64.
   For indirect addressing, never infer a heap header from an
-  interior pointer. Keep managed pointer stores and unsupported operations
+  interior pointer. ILEA stores a raw address, not a managed reference.
+  Indirect scalar branches must publish the exact PC before reading any
+  pointer slot and terminate their block; guard failure is distinct from
+  taken/not-taken. Keep managed pointer stores and unsupported operations
   in Dis. Require native execution evidence on Windows and use the Linux
   Microsoft-ABI encoder regression for local verification. Test physical
   toolbar/menu input in both modes after building, in addition to the

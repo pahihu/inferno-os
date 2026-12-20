@@ -252,7 +252,9 @@ for the raw measurements and tested revision.
   backend, not the Linux full-module translator. It retains Dis PCs,
   executes integer/byte/big arithmetic, branches, shifts, guarded division,
   SSE2 real arithmetic/comparisons/conversions, guarded array indexing and
-  indirect scalar accesses. Guarded operations share native blocks with
+  indirect scalar accesses, raw address calculations (LEA), and guarded
+  indirect byte/word/big/real conditional branches with static targets.
+  Guarded operations share native blocks with
   precise partial fallback. Real-to-integer conversions use SSE2 for finite
   magnitudes below 2^62; other values, managed pointer stores, calls and GC
   remain interpreted. Code pages transition from RW to RX using VirtualAlloc

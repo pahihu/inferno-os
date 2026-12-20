@@ -165,6 +165,15 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitArrayProbe native array block fused'
         printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitArrayProbe native partial block fallback'
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ARRAY PASS'
+        "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-address-probe.dis" tests/hosted64/jit-address-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-address-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-ADDRESS PASS"
+        for cache in 0 1; do
+            out=$(INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-address-probe.dis </dev/null)
+            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitAddressProbe native address calculation executed'
+            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitAddressProbe native indirect branch executed'
+            printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ADDRESS PASS'
+        done
         # Profiling must count actual native and interpreted dispatches.
         out=$("$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-array-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ARRAY PASS'

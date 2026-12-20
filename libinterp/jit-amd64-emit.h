@@ -10,7 +10,7 @@
 enum { JitMaxBytes = 512, JitBlockMax = 16 };
 enum { JitLinear, JitBranch, JitGuard, JitSingle };
 enum { JitGuardFailed = 2 };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024 };
 typedef struct JitEmit JitEmit;
 struct JitEmit {
 	uchar w[JitMaxBytes];
@@ -208,7 +208,7 @@ static int
 jitbranch(Inst *i, JitEmit *e)
 {
 	int size, cc, real, swap;
-	if(UDST(i->add) != AIMM || (USRC(i->add) & AIND))
+	if(UDST(i->add) != AIMM)
 		return 0;
 	size = 8;
 	real = swap = 0;
@@ -234,11 +234,14 @@ jitbranch(Inst *i, JitEmit *e)
 	case IBGEF: real = 1; cc = 3; break;
 	default: return 0;
 	}
-	if(!jitload(e, USRC(i->add), i->s.imm, size, J8) ||
+	if(!jitloadarg(e, USRC(i->add), &i->s, size, J8) ||
 	   !jitmiddle(i, e, size, 1))
 		return 0;
 	if(real){
-		jitfpc(e, i);
+		/* Guarded branches publish the post-instruction PC before the
+		 * indirect read itself, not just before the FP comparison. */
+		if(e->kind != JitGuard)
+			jitfpc(e, i);
 		jmovx(e, 0, J8, 1);
 		jmovx(e, 1, Jax, 1);
 		jb(e, 0x66); jb(e, 0x0f);
@@ -256,6 +259,10 @@ jitbranch(Inst *i, JitEmit *e)
 	}
 	jb(e, 0x0f); jb(e, 0xb6); jb(e, 0xc0); /* movzx eax,al */
 done:
+	/* A branch still terminates the native block and needs a validated
+	 * Dis target. Guard failure is the separate return value 2. */
+	if(e->kind == JitGuard)
+		e->features |= JitIndirectBranch;
 	e->kind = JitBranch;
 	e->features |= JitBranches;
 	return e->n;
@@ -380,6 +387,41 @@ jitarray(Inst *i, JitEmit *e)
 	return e->n;
 }
 
+/* LEA assigns R.s itself, not the contents of R.s. These are raw
+ * interior pointers (not IMOVP managed references), including a callee's
+ * return address slot. Bound a direct source by one byte, not pointer
+ * width: byte-sized or unaligned fields may legitimately be addressed.
+ * Indirect operands use the existing nil/wrap guards before any store.
+ * Addressing the instruction's immediate storage is left to Dis. */
+static int
+jitlea(Inst *i, JitEmit *e)
+{
+	int sm, dm, base;
+
+	if(i->op != ILEA || (i->add & ARM) != AXNON)
+		return 0;
+	sm = USRC(i->add);
+	dm = UDST(i->add);
+	if(sm & AIND){
+		if(!jitaddress(e, sm, &i->s, 1, Jax))
+			return 0;
+	}else{
+		base = jitbase(e, sm, i->s.ind, 1, 0);
+		if(base < 0)
+			return 0;
+		jb(e, 0x48); jb(e, 0x8d); /* lea rax,[frame/module+offset] */
+		jb(e, 0x80 | base); jimm(e, i->s.ind, 4);
+	}
+	if(dm & AIND){
+		if(!jitaddress(e, dm, &i->d, sizeof(uintptr), J10))
+			return 0;
+		jrawmem(e, J10, 0, sizeof(uintptr), Jax, 1);
+	}else if(!jitmem(e, dm, i->d.ind, sizeof(uintptr), Jax, 1))
+		return 0;
+	e->features |= JitLea;
+	return e->n;
+}
+
 static int
 jitemitbody(Inst *i, JitEmit *e)
 {
@@ -390,6 +432,9 @@ jitemitbody(Inst *i, JitEmit *e)
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	if(jitarray(i, e))
+		return e->n;
+	memset(e, 0, sizeof(*e));
+	if(jitlea(i, e))
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	sz = dsz = 8;
@@ -494,7 +539,7 @@ jitemit(Inst *i, JitEmit *e)
 
 	if(!jitemitbody(i, e))
 		return 0;
-	if(e->kind == JitGuard){
+	if(e->kind == JitGuard || (e->features & JitIndirectBranch)){
 		memset(&pc, 0, sizeof pc);
 		jitfpc(&pc, i);
 		if(e->n+pc.n > sizeof e->w)
