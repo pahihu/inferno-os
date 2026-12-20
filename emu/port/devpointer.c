@@ -31,9 +31,6 @@ struct Pointer {
 static struct
 {
 	Pointer	v;
-	int	modify;
-	int	lastb;
-	Rendez	r;
 	Ref	ref;
 	QLock	q;
 } mouse;
@@ -50,13 +47,13 @@ enum {
 };
 
 static struct {
+	Lock	l;
 	int	rd;
 	int	wr;
+	int	count;
+	int	motion;
 	Pointer	clicks[Nevent];
 	Rendez r;
-	int	full;
-	int	put;
-	int	get;
 } ptrq;
 
 /*
@@ -67,38 +64,49 @@ mousetrack(int b, int x, int y, int isdelta)
 {
 	int lastb;
 	ulong msec;
-	Pointer e;
 
+	msec = osmillisec();
+	lock(&ptrq.l);
 	if(isdelta){
 		x += mouse.v.x;
 		y += mouse.v.y;
 	}
-	msec = osmillisec();
 	lastb = mouse.v.b;
 	mouse.v.x = x;
 	mouse.v.y = y;
 	mouse.v.b = b;
 	mouse.v.msec = msec;
-	if(!ptrq.full && lastb != b){
-		e = mouse.v;
-		ptrq.clicks[ptrq.wr] = e;
-		if(++ptrq.wr >= Nevent)
+	if(lastb != b){
+		/* Preserve button transitions, even if a reader is slow.
+		 * On overflow drop the oldest event, not the latest release. */
+		if(ptrq.count == Nevent){
+			if(++ptrq.rd == Nevent)
+				ptrq.rd = 0;
+			ptrq.count--;
+		}
+		ptrq.clicks[ptrq.wr] = mouse.v;
+		if(++ptrq.wr == Nevent)
 			ptrq.wr = 0;
-		if(ptrq.wr == ptrq.rd)
-			ptrq.full = 1;
-	}
-	mouse.modify = 1;
-	ptrq.put++;
+		ptrq.count++;
+		ptrq.motion = 0;
+	}else
+		ptrq.motion = 1;
+	unlock(&ptrq.l);
+	/* Sleep evaluates its predicate with the rendezvous lock held.
+	 * Do not hold the queue lock when waking the reader. */
 	Wakeup(&ptrq.r);
-/*	drawactive(1);	*/
-/*	setpointer(x, y); */
 }
 
 static int
 ptrqnotempty(void *x)
 {
+	int ready;
+
 	USED(x);
-	return ptrq.full || ptrq.put != ptrq.get;
+	lock(&ptrq.l);
+	ready = ptrq.count != 0 || ptrq.motion;
+	unlock(&ptrq.l);
+	return ready;
 }
 
 static Pointer
@@ -106,22 +114,36 @@ mouseconsume(void)
 {
 	Pointer e;
 
-	Sleep(&ptrq.r, ptrqnotempty, 0);
-	ptrq.full = 0;
-	ptrq.get = ptrq.put;
-	if(ptrq.rd != ptrq.wr){
-		e = ptrq.clicks[ptrq.rd];
-		if(++ptrq.rd >= Nevent)
-			ptrq.rd = 0;
-	}else
-		e = mouse.v;
+	for(;;){
+		Sleep(&ptrq.r, ptrqnotempty, 0);
+		lock(&ptrq.l);
+		if(ptrq.count != 0){
+			e = ptrq.clicks[ptrq.rd];
+			if(++ptrq.rd == Nevent)
+				ptrq.rd = 0;
+			ptrq.count--;
+			break;
+		}
+		if(ptrq.motion){
+			e = mouse.v;
+			ptrq.motion = 0;
+			break;
+		}
+		unlock(&ptrq.l);
+	}
+	unlock(&ptrq.l);
 	return e;
 }
 
 Point
 mousexy(void)
 {
-	return Pt(mouse.v.x, mouse.v.y);
+	Point p;
+
+	lock(&ptrq.l);
+	p = Pt(mouse.v.x, mouse.v.y);
+	unlock(&ptrq.l);
+	return p;
 }
 
 
@@ -223,7 +245,7 @@ pointerwrite(Chan* c, void* va, long n, vlong off)
 {
 	char *a = va;
 	char buf[128];
-	int b, x, y;
+	int x, y;
 	Drawcursor cur;
 
 	USED(&off);
@@ -237,13 +259,8 @@ pointerwrite(Chan* c, void* va, long n, vlong off)
 		if(*a == 0)
 			error(Eshort);
 		y = strtoul(a, &a, 0);
-		if(*a != 0)
-			b = strtoul(a, 0, 0);
-		else
-			b = mouse.v.b;
-		/*mousetrack(b, x, y, msec);*/
+		/* A write warps the pointer; it does not inject button events. */
 		setpointer(x, y);
-		USED(b);
 		break;
 	case Qcursor:
 		/* TO DO: perhaps interpret data as an Image */

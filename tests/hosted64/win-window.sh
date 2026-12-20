@@ -10,5 +10,11 @@ root=$(cygpath -m "$PWD")
 emu="$root/Nt/amd64/bin/emu-win.exe"
 test -f "$emu"
 mkdir -p tmp
+if [ "$#" -gt 0 ]; then
+    test "$#" -eq 1 && test "$1" = --pointer
+    "$root/Nt/amd64/bin/limbo" -I "$root/module" -o "$root/tmp/hosted64-win-pointer-probe.dis" tests/hosted64/win-pointer-probe.b
+    rm -f tmp/hosted64-win-pointer-pass
+    trap 'rm -f tmp/hosted64-win-pointer-pass' EXIT
+fi
 gcc -std=gnu11 tests/hosted64/win-window-probe.c -o "$root/tmp/hosted64-win-window-probe.exe" -luser32
-"$root/tmp/hosted64-win-window-probe.exe" "$emu" "$root"
+"$root/tmp/hosted64-win-window-probe.exe" "$emu" "$root" "$@"

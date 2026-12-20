@@ -6,6 +6,7 @@
 
 typedef struct {
     DWORD pid;
+    HWND hwnd;
     int visible;
     int hidden;
 } Search;
@@ -22,6 +23,7 @@ findwindow(HWND hwnd, LPARAM arg)
        strcmp(name, "inferno") != 0)
         return TRUE;
     if(IsWindowVisible(hwnd)){
+        s->hwnd = hwnd;
         s->visible = 1;
         return FALSE;
     }
@@ -35,16 +37,27 @@ main(int argc, char **argv)
     STARTUPINFOA si = {0};
     PROCESS_INFORMATION pi = {0};
     Search s = {0};
-    char cmd[4096];
-    int i, n, result = 1;
+    char cmd[4096], marker[4096];
+    int i, n, pointer, result = 1;
 
-    if(argc != 3){
-        fprintf(stderr, "usage: win-window-probe EMU-WIN.EXE ROOT\n");
+    if(argc != 3 && (argc != 4 || strcmp(argv[3], "--pointer") != 0)){
+        fprintf(stderr, "usage: win-window-probe EMU-WIN.EXE ROOT [--pointer]\n");
         return 2;
     }
+    pointer = argc == 4;
     n = snprintf(cmd, sizeof(cmd),
-        "\"%s\" -c0 -r \"%s\" /dis/wm/wm.dis wm/logon -u inferno",
-        argv[1], argv[2]);
+        "\"%s\" -c0 -r \"%s\" %s", argv[1], argv[2],
+        pointer ? "-d /tmp/hosted64-win-pointer-probe.dis" :
+                  "/dis/wm/wm.dis wm/logon -u inferno");
+    if(pointer){
+        int m = snprintf(marker, sizeof(marker),
+            "%s/tmp/hosted64-win-pointer-pass", argv[2]);
+        if(m < 0 || m >= (int)sizeof(marker) ||
+           GetFileAttributesA(marker) != INVALID_FILE_ATTRIBUTES){
+            fprintf(stderr, "invalid or stale pointer result path\n");
+            return 2;
+        }
+    }
     if(n < 0 || n >= (int)sizeof(cmd)){
         fprintf(stderr, "command too long\n");
         return 2;
@@ -69,6 +82,28 @@ main(int argc, char **argv)
     if(result)
         fprintf(stderr, "HOSTED64-WIN-WINDOW FAIL (%s)\n",
             s.hidden ? "Inferno window remained hidden" : "no Inferno window found");
+    if(pointer && !result){
+        result = 1;
+        /* Post only to this test process's own window. No global input. */
+        if(PostMessageA(s.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(32, 40)) &&
+           PostMessageA(s.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(32, 40))){
+            for(i = 0; i < 300; i++){
+                if(GetFileAttributesA(marker) != INVALID_FILE_ATTRIBUTES){
+                    result = 0;
+                    break;
+                }
+                if(WaitForSingleObject(pi.hProcess, 100) != WAIT_TIMEOUT){
+                    if(GetFileAttributesA(marker) != INVALID_FILE_ATTRIBUTES)
+                        result = 0;
+                    break;
+                }
+            }
+        }
+        if(result)
+            fprintf(stderr, "HOSTED64-WIN-POINTER FAIL (press/release not read)\n");
+        else
+            puts("HOSTED64-WIN-POINTER INPUT PASS");
+    }
     /* Only terminate the child started by this test, never a user's emu. */
     if(WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT){
         TerminateProcess(pi.hProcess, 0);

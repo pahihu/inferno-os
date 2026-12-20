@@ -52,6 +52,8 @@ static	int		maxysize;
 static	int		attached;
 static	int		isunicode = 1;
 static	HCURSOR		hcursor;
+static	int		mousebuttons;
+static	POINT		mousepos;
 
 char	*argv0 = "inferno";
 static	ulong	*data;
@@ -358,8 +360,8 @@ WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 			b = 8;
 		else
 			b = 16;
-		m.x = LOWORD(lparam);
-		m.y = HIWORD(lparam);
+		m.x = (short)LOWORD(lparam);
+		m.y = (short)HIWORD(lparam);
 		ScreenToClient(hwnd, &m);
 		goto mok;
 	case WM_LBUTTONDBLCLK:
@@ -380,8 +382,8 @@ WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 	case WM_RBUTTONDOWN:
 		b = 0;
 	process:
-		m.x = LOWORD(lparam);
-		m.y = HIWORD(lparam);
+		m.x = (short)LOWORD(lparam);
+		m.y = (short)HIWORD(lparam);
 	mok:
 		if(wparam & MK_LBUTTON)
 			b |= 1;
@@ -393,7 +395,23 @@ WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 			else
 				b |= 4;  //right button
 		}
+		mousepos = m;
+		mousebuttons = b & 7;
 		mousetrack(b, m.x, m.y, 0);
+		/* Keep button-up messages when dragging outside the client area. */
+		if(mousebuttons && GetCapture() != hwnd)
+			SetCapture(hwnd);
+		else if(!mousebuttons && GetCapture() == hwnd)
+			ReleaseCapture();
+		if(msg == WM_MOUSEWHEEL)
+			mousetrack(mousebuttons, m.x, m.y, 0);
+		break;
+	case WM_CAPTURECHANGED:
+		/* A system menu, another window or cancellation can steal capture. */
+		if(mousebuttons){
+			mousebuttons = 0;
+			mousetrack(0, mousepos.x, mousepos.y, 0);
+		}
 		break;
 	case WM_SYSKEYDOWN:
 		if(gkscanq)

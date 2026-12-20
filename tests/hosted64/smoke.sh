@@ -27,6 +27,12 @@ case "${INFERNO_SMOKE_EMU:-emu}" in
 esac
 unset EMU
 mkdir -p tmp
+if [ "$(uname -s)" = Linux ] && [ -f emu/port/devpointer.c ]; then
+    cc -std=gnu11 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/emu/port" \
+        tests/hosted64/pointer-queue.c -o "$ROOT/tmp/hosted64-pointer-queue"
+    "$ROOT/tmp/hosted64-pointer-queue"
+fi
 $cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
     tests/hosted64/jit-emit.c -o "$ROOT/tmp/hosted64-jit-emit$exe"
 "$ROOT/tmp/hosted64-jit-emit$exe"
