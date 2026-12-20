@@ -25,6 +25,8 @@ revision=$(git -C "$src" rev-parse HEAD)
 git -C "$src" archive "$revision" | tar -xf - -C "$dest"
 cd "$dest"
 ROOT=$PWD
+# Keep a POSIX path for the shell PATH even when ROOT is a drive path.
+shellroot=$PWD
 if [ "$host" = Nt ]; then
     ROOT=$(cygpath -m "$ROOT" 2>/dev/null || pwd -W 2>/dev/null || printf '%s' "$ROOT")
     MKSH=$(command -v sh | xargs -r cygpath -m 2>/dev/null || command -v sh)
@@ -42,10 +44,20 @@ awk -v root="$ROOT" -v host="$host" -v cpu="$objtype" '
 ' mkconfig >mkconfig.new
 mv mkconfig.new mkconfig
 bin="$ROOT/$host/$objtype/bin"
-PATH="$bin:$PATH"
+shellbin="$shellroot/$host/$objtype/bin"
+PATH="$shellbin:$PATH"
 export PATH
 mkdir -p "$bin" "$ROOT/$host/$objtype/lib"
 sh makemk.sh
+if [ "$host" = Nt ]; then
+    mkexe=mk.exe
+else
+    mkexe=mk
+fi
+if [ ! -x "$shellbin/$mkexe" ] || ! command -v mk >/dev/null 2>&1; then
+    echo "bootstrap mk not executable or not in PATH: $shellbin/$mkexe" >&2
+    exit 1
+fi
 # Original mkfile has platform-specific native targets; select just hosted libraries.
 for d in lib9 libbio libmp libsec libmath utils/liballoc utils/iyacc limbo libinterp libkeyring libdraw libtk libmemdraw libmemlayer utils/ndate
 do

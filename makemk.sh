@@ -23,6 +23,7 @@ LIB9EXTRA=
 MKOSFILES="Posix.c sh.c"
 MKLIBS=
 COMPILER=cc
+MKEXE=mk
 case "$SYSTARG/$OBJTYPE" in
 Linux/amd64|Linux/arm64) ARCHFLAGS=;;
 MacOSX/arm64) ARCHFLAGS="-arch arm64";;
@@ -33,6 +34,7 @@ Nt/amd64)
 	MKOSFILES="Nt.c sh.c"
 	MKLIBS="-lws2_32"
 	COMPILER=gcc
+	MKEXE=mk.exe
 	;;
 *) ARCHFLAGS=-m32;;
 esac
@@ -99,7 +101,7 @@ cd $ROOT/utils/mk
 CFILES="$MKOSFILES"	# system specific
 CFILES="$CFILES arc.c archive.c bufblock.c env.c file.c graph.c job.c lex.c main.c match.c mk.c parse.c recipe.c rule.c run.c shprint.c symtab.c var.c varsub.c word.c"
 $CC $CFILES || error mk compilation failed
-$LD -o mk `ofiles $CFILES` $PLAT/lib/libregexp.a $PLAT/lib/libbio.a $PLAT/lib/lib9.a $PLAT/lib/liballoc.a $MKLIBS || error mk link failed
-cp mk $PLAT/bin || error mk binary install failed
+$LD -o "$MKEXE" `ofiles $CFILES` $PLAT/lib/libregexp.a $PLAT/lib/libbio.a $PLAT/lib/lib9.a $PLAT/lib/liballoc.a $MKLIBS || error mk link failed
+cp "$MKEXE" "$PLAT/bin/$MKEXE" || error mk binary install failed
 
 echo mk binary built successfully!
