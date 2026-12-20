@@ -2,6 +2,15 @@
 # Exercise the real recursive mk recipe without needing an Apple SDK or X11.
 # Run with the bootstrapped Inferno mk and ndate on PATH.
 set -eu
+# This fixture uses POSIX absolute paths inside a synthetic macOS mkconfig.
+# A native Windows mk cannot resolve MSYS /tmp paths in that config, and
+# the Windows graphical emulator uses GDI rather than XQuartz.
+case "$(uname -s)" in
+MINGW*_NT-*|MSYS_NT-*)
+    echo 'HOSTED64 X11 MKFLAGS SKIP (Windows uses native GDI)'
+    exit 0
+    ;;
+esac
 src=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 ROOT=$(mktemp -d /tmp/inferno-x11-mk.XXXXXXXX)
 trap 'rm -rf "$ROOT"' EXIT HUP INT TERM
