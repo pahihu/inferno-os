@@ -23,6 +23,8 @@ export INFERNO_WIN_JIT_CACHE=${INFERNO_WIN_JIT_CACHE:-1}
 printf 'Experimental AMD64 cache: %s\n' "$INFERNO_WIN_JIT_CACHE"
 export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-2}
 printf 'AMD64 MOVP helper: %s\n' "$INFERNO_WIN_JIT_MOVP"
+export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-2}
+printf 'AMD64 MFRAME helper: %s\n' "$INFERNO_WIN_JIT_MFRAME"
 mkdir -p tmp/hosted64-profile
 for probe in polyhedra tk-canvas tk-startup; do
     "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-profile/$probe.dis" "tests/hosted64/$probe-probe.b"
@@ -47,11 +49,12 @@ for name in polyhedra tk-canvas tk-startup limbo-3; do
     awk -v name="$name" '
         /^AMD64 JIT PROFILE total /{delete rows; n=i=0; total=$5; found=1}
         /^AMD64 JIT BLOCKS total /{blocks=$5; fused=$7}
+        /^AMD64 JIT MFRAME fused /{mframe=$5}
         /^AMD64 JIT PROFILE [a-z]+ [0-9]+ [0-9]+$/ {rows[$4]=$5; i+=$5; n+=$6}
         END {
             if(!found || n+i==0) exit 1
             printf "%s: %d interpreted, %d native (%.2f%% native)\n",name,i,n,100*n/(n+i)
-            printf "  %d native dispatches, %d fused MOVP terminals\n",blocks,fused
+            printf "  %d native dispatches, %d fused MOVP terminals, %d fused MFRAME terminals\n",blocks,fused,mframe
             for(k=0;k<8;k++){
                 best=0; key=""
                 for(op in rows) if(rows[op]>best){best=rows[op];key=op}

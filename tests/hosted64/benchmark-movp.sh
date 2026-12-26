@@ -1,5 +1,6 @@
 #!/bin/sh
-# A/B/C/D steady-state MOVP timing using the real Polyhedra workload.
+# A/B/C/D steady-state helper timing using the real Polyhedra workload.
+# benchmark-mframe.sh selects MFRAME while this entry defaults to MOVP.
 set -eu
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -24,13 +25,25 @@ emu="$bin/emu-headless$exe"
 test -x "$emu"
 unset EMU
 export INFERNO_WIN_JIT_CACHE=${INFERNO_WIN_JIT_CACHE:-1}
+helper=${INFERNO_JIT_BENCH_HELPER:-MOVP}
+case "$helper" in
+    MOVP)
+        modevar=INFERNO_WIN_JIT_MOVP
+        export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-0}
+        fixed="MFRAME=$INFERNO_WIN_JIT_MFRAME";;
+    MFRAME)
+        modevar=INFERNO_WIN_JIT_MFRAME
+        export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
+        fixed="MOVP=$INFERNO_WIN_JIT_MOVP";;
+    *) echo 'unknown helper benchmark' >&2; exit 1;;
+esac
 mkdir -p tmp
 sed "s/^Benchrepeats: con 0;$/Benchrepeats: con $batches;/" tests/hosted64/polyhedra-probe.b > tmp/hosted64-movp-bench.b
 "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-movp-bench.dis" tmp/hosted64-movp-bench.b
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
-printf 'MOVP benchmark: %s, cache=%s, %s runs/mode, %s scans/run after warmup\n' "$platform" "$INFERNO_WIN_JIT_CACHE" "$reps" "$batches"
-printf 'Modes: 0 interpreted MOVP, 1 standalone, 2 fused terminals, 3 fused-only (all -c1)\n'
+printf '%s benchmark: %s, cache=%s, %s, %s runs/mode, %s scans/run after warmup\n' "$helper" "$platform" "$INFERNO_WIN_JIT_CACHE" "$fixed" "$reps" "$batches"
+printf 'Modes: 0 interpreted %s, 1 standalone, 2 fused terminals, 3 fused-only (all -c1)\n' "$helper"
 printf 'mode run elapsed_ms\n'
 i=1
 while [ "$i" -le "$reps" ]; do
@@ -40,7 +53,7 @@ while [ "$i" -le "$reps" ]; do
         2) modes='2 3 0 1';; 3) modes='3 0 1 2';;
     esac
     for mode in $modes; do
-        out=$(INFERNO_WIN_JIT_MOVP=$mode INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-movp-bench.dis </dev/null)
+        out=$(env "$modevar=$mode" INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-movp-bench.dis </dev/null)
         ms=$(printf '%s\n' "$out" | awk '
             $1 == "MOVP-BENCH" && $2 == "polyhedra" && NF == 3 && $3 ~ /^[0-9]+$/ && $3 > 0 { n++; ms=$3 }
             $0 == "HOSTED64-POLYHEDRA PASS" { ok++ }
@@ -57,4 +70,4 @@ for mode in 0 1 2 3; do
     if [ "$mode" = 0 ]; then base=$median; fi
     awk -v m="$mode" -v t="$median" -v b="$base" 'BEGIN {printf "%d %d %.3fx\n",m,t,b/t}'
 done
-echo 'HOSTED64-AMD64-MOVP-BENCHMARK PASS'
+printf 'HOSTED64-AMD64-%s-BENCHMARK PASS\n' "$helper"

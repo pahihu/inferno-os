@@ -8,13 +8,16 @@
  * Keep both frame/module argument registers live across each leaf instruction.
  * Helper entries tail-jump using R8; standalone entries receive it as
  * the third ABI argument, fused terminals bind it after all prefix
- * instructions. Both inherit the caller's return address and shadow space.
+ * instructions. Both inherit the caller's return address and shadow space. MFRAME
+ * consumes three resolved operand addresses (or a signed middle
+ * immediate) in RCX/RDX/R8/R9 and binds its helper in R11.
  */
 enum { JitMaxBytes = 512, JitBlockMax = 16 };
 enum { JitLinear, JitBranch, JitGuard, JitSingle, JitTail };
 enum { JitGuardFailed = 2 };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096 };
 typedef uintptr (__attribute__((ms_abi)) *JitHelper)(WORD**, WORD**);
+typedef uintptr (__attribute__((ms_abi)) *JitFrameHelper)(Modlink**, void**, WORD*, WORD);
 typedef struct JitEmit JitEmit;
 struct JitEmit {
 	uchar w[JitMaxBytes];
@@ -426,8 +429,8 @@ jitlea(Inst *i, JitEmit *e)
 	return e->n;
 }
 
-/* Resolve a managed pointer SLOT, without reading or changing its
- * reference. Direct destinations cannot overwrite the frame header.
+/* Resolve a pointer-sized SLOT, without reading or changing its
+ * contents. Direct destinations cannot overwrite the frame header.
  * Only the Dis nil sentinel is accepted as an immediate pointer. */
 static int
 jitptrslot(JitEmit *e, int mode, Adr *a, int reg, int store)
@@ -469,6 +472,50 @@ jitmovp(Inst *i, JitEmit *e)
 	return e->n;
 }
 
+/* MFRAME writes a raw frame pointer, not a managed reference. Resolve
+ * source/destination slots and the middle index slot before transferring
+ * to the interpreter allocation routine. AXIMM is a signed short, as
+ * in dec.c; AXNON aliases the destination (read before allocation).
+ * The PC checkpoint precedes all guards and is the last use of R9 as
+ * an entry argument. No stack or VM state other than R.PC is modified. */
+static int
+jitmframe(Inst *i, JitEmit *e)
+{
+	Adr a;
+	int mode;
+
+	if(i->op != IMFRAME ||
+	   !jitptrslot(e, USRC(i->add), &i->s, Jax, 0) ||
+	   !jitptrslot(e, UDST(i->add), &i->d, J10, 1))
+		return 0;
+	switch(i->add & ARM){
+	case AXNON:
+		jreg(e, 0x89, J8, J10);
+		break;
+	case AXIMM:
+		jb(e, 0x45); jb(e, 0x31); jb(e, 0xc0); /* xor r8d,r8d */
+		jitload(e, AIMM, (short)i->reg, sizeof(WORD), J9);
+		break;
+	case AXINF: case AXINM:
+		mode = (i->add & ARM) == AXINF ? AFP : AMP;
+		a.ind = i->reg;
+		if(!jitptrslot(e, mode, &a, J8, 0))
+			return 0;
+		break;
+	default:
+		return 0;
+	}
+	if((i->add & ARM) != AXIMM){
+		jb(e, 0x45); jb(e, 0x31); jb(e, 0xc9); /* xor r9d,r9d */
+	}
+	jreg(e, 0x89, Jcx, Jax);
+	jreg(e, 0x89, Jdx, J10);
+	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3); /* jmp r11; bound below */
+	e->kind = JitSingle;
+	e->features |= JitMframe;
+	return e->n;
+}
+
 static int
 jitemitbody(Inst *i, JitEmit *e)
 {
@@ -485,6 +532,9 @@ jitemitbody(Inst *i, JitEmit *e)
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	if(jitmovp(i, e))
+		return e->n;
+	memset(e, 0, sizeof(*e));
+	if(jitmframe(i, e))
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	sz = dsz = 8;
@@ -589,7 +639,7 @@ jitemit(Inst *i, JitEmit *e)
 
 	if(!jitemitbody(i, e))
 		return 0;
-	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp))){
+	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp|JitMframe))){
 		memset(&pc, 0, sizeof pc);
 		jitfpc(&pc, i);
 		if(e->n+pc.n > sizeof e->w)
@@ -617,6 +667,24 @@ jitbindmovp(JitEmit *e, JitHelper helper)
 	jb(e, 0x49); jb(e, 0xb8); jimm(e, (uintptr)helper, 8);
 	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe0); /* jmp r8 */
 	e->kind = JitTail;
+	return e->n;
+}
+
+/* All four Microsoft ABI argument registers belong to MFRAME, so
+ * bind the helper in R11 even for standalone entries. Tail jumps retain
+ * the caller's return address and shadow space, without JIT unwind data. */
+static int
+jitbindmframe(JitEmit *e, JitFrameHelper helper, int fuse)
+{
+	if(e->kind != JitSingle || !(e->features & JitMframe) ||
+	   e->n < 3 || e->n+10 > sizeof e->w || helper == nil ||
+	   memcmp(e->w+e->n-3, "\x41\xff\xe3", 3) != 0)
+		return 0;
+	e->n -= 3;
+	jb(e, 0x49); jb(e, 0xbb); jimm(e, (uintptr)helper, 8);
+	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3); /* jmp r11 */
+	if(fuse)
+		e->kind = JitTail;
 	return e->n;
 }
 

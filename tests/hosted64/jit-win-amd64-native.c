@@ -22,7 +22,11 @@ static uintptr frame[32], data[32];
 static uchar *code;
 static usize pagesize;
 static int fails;
-static int helpercalls, bindmovp;
+static int helpercalls, bindmovp, bindmframe;
+static int framecalls;
+static Modlink **framesrc;
+static void **framedst;
+static WORD *framemid, frameindex;
 static WORD **helpersrc, **helperdst;
 
 static uintptr __attribute__((ms_abi))
@@ -31,6 +35,20 @@ testmovp(WORD **src, WORD **dst)
 	helpercalls++;
 	helpersrc = src;
 	helperdst = dst;
+	*dst = *src;
+	return 0;
+}
+
+/* Use a fake frame result to test the encoder/ABI independently of
+ * the runtime allocator. A nil middle slot carries a signed immediate. */
+static uintptr __attribute__((ms_abi))
+testmframe(Modlink **src, void **dst, WORD *middle, WORD immediate)
+{
+	framecalls++;
+	framesrc = src;
+	framedst = dst;
+	framemid = middle;
+	frameindex = middle == nil ? immediate : *middle;
 	*dst = *src;
 	return 0;
 }
@@ -61,6 +79,8 @@ runfrom(Inst *inst, int n, int start)
 		}
 		if(bindmovp && (e.features & JitMovp))
 			check(jitbindmovp(&e, testmovp), "bind terminal MOVP helper");
+		if(e.features & JitMframe)
+			check(jitbindmframe(&e, testmframe, bindmframe), "bind MFRAME helper");
 		memset(&next, 0, sizeof next);
 		memset(&reload[k], 0, sizeof reload[k]);
 		if(jitfast(inst+k, &fast, &cache, &next, &reload[k])){
@@ -515,6 +535,79 @@ movpfusiontests(void)
 	bindmovp = 0;
 }
 
+static void
+mframetests(void)
+{
+	Inst i[2];
+	JitEmit e;
+	uintptr slots[3];
+	int calls;
+
+	memset(i, 0, sizeof i);
+	i[0].op = IMFRAME;
+	i[0].add = SRC(AMP)|DST(AFP)|AXIMM;
+	i[0].s.ind = 16;
+	i[0].d.ind = 64;
+	i[0].reg = (ushort)-3;
+	data[2] = (uintptr)slots;
+	frame[8] = (uintptr)H;
+	check(jitemit(i, &e) && e.kind == JitSingle, "mframe standalone helper");
+	check(run(i, 1) == 0 && frame[8] == data[2] &&
+	      framesrc == (Modlink**)&data[2] && framedst == (void**)&frame[8] &&
+	      framemid == nil && frameindex == -3 && faultpc == i+1,
+	      "mframe signed immediate, four ABI arguments and PC");
+	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[0].reg = 72;
+	frame[9] = (uintptr)1<<40;
+	check(run(i, 1) == 0 && framemid == (WORD*)&frame[9] &&
+	      frameindex == (WORD)frame[9], "mframe full-width frame index slot");
+	i[0].add = SRC(AMP)|DST(AFP)|AXINM;
+	i[0].reg = 24;
+	data[3] = 7;
+	check(run(i, 1) == 0 && framemid == (WORD*)&data[3] &&
+	      frameindex == 7, "mframe module index slot");
+	i[0].add = SRC(AMP)|DST(AFP)|AXNON;
+	frame[8] = 5;
+	check(run(i, 1) == 0 && framemid == (WORD*)&frame[8] &&
+	      frameindex == 5 && frame[8] == data[2], "mframe aliased destination index");
+	i[1] = i[0];
+	i[1].add = SRC(AIND|AMP)|DST(AIND|AFP)|AXIMM;
+	i[1].s.i.f = 24; i[1].s.i.s = 0;
+	i[1].d.i.f = 64; i[1].d.i.s = 16;
+	i[1].reg = 2;
+	data[3] = frame[8] = (uintptr)slots;
+	slots[0] = (uintptr)i;
+	slots[2] = (uintptr)H;
+	i[0].op = IDIVW;
+	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[0].s.ind = 16; i[0].reg = 72; i[0].d.ind = 80;
+	data[2] = 4;
+	frame[9] = 32;
+	bindmframe = 1;
+	calls = framecalls;
+	check(run(i, 2) == 0 && frame[10] == 8 && slots[2] == slots[0] &&
+	      framecalls == calls+1 && frameindex == 2 && faultpc == i+2,
+	      "mframe fused after R8 clobber");
+	frame[10] = 99;
+	check(runfrom(i, 2, 1) == 0 && frame[10] == 99 &&
+	      framecalls == calls+2 && faultpc == i+2, "mframe independent suffix");
+	calls = framecalls;
+	data[2] = 0;
+	check(run(i, 2) == JitGuardFailed && framecalls == calls &&
+	      frame[10] == 99 && faultpc == i+1, "prefix guard skips mframe");
+	data[2] = 8; frame[8] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && framecalls == calls &&
+	      frame[10] == 4 && faultpc == i+2, "mframe guard preserves prefix");
+	frame[8] = (uintptr)slots;
+	data[3] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && framecalls == calls &&
+	      slots[2] == slots[0] && faultpc == i+2, "mframe source guard skips allocation");
+	i[1].add = SRC(AMP)|DST(AFP)|AXIMM;
+	i[1].s.ind = 16; i[1].d.ind = 0;
+	check(!jitemit(i+1, &e), "mframe frame header destination rejected");
+	bindmframe = 0;
+}
+
 /* Earlier writes must survive a later failed guard, and a suffix must
  * execute independently. Include a branch and SSE2 after a guarded index. */
 static void
@@ -898,6 +991,7 @@ main(void)
 	arraytests();
 	movptests();
 	movpfusiontests();
+	mframetests();
 	fusiontests();
 	cachetests();
 	leatests();

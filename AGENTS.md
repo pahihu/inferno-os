@@ -42,6 +42,12 @@
   retain/mark/store/release operation. Keep the helper opt-in via
   INFERNO_WIN_JIT_MOVP=1 (standalone), 2 (fused terminal), or 3 (fused-only,
   independent MOVP entries interpreted) pending native Windows measurements.
+  MFRAME may use a standalone or fused terminal helper (INFERNO_WIN_JIT_MFRAME
+  modes 1/2/3, default off). Resolve all operand slots and publish R.PC before
+  allocation; preserve the exact signed immediate/aliased index semantics.
+  Reconstruct R.s/d/m and invoke the shared frame allocator; never infer or
+  allocate a frame as a managed heap reference. A terminal may change SP/TS/EX
+  through extend(), but must not transfer FP/MP/M/PC. MCALL remains interpreted.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

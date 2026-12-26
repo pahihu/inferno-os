@@ -130,7 +130,7 @@ if [ -n "$jitarch" ]; then
     if [ "$jitarch" = AMD64 ]; then
         # The cache backend is experimental; test it explicitly, and also
         # verify that the default reference path retains its old behavior.
-        export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2
+        export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2 INFERNO_WIN_JIT_MFRAME=2
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
         if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
@@ -212,6 +212,36 @@ if [ -n "$jitarch" ]; then
             exit 1
         fi
         printf '%s\n' 'HOSTED64-AMD64-JIT-MOVP-DEFAULT-OFF PASS'
+        "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-mframe-target.dis" tests/hosted64/jit-mframe-target.b
+        "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-mframe-probe.dis" tests/hosted64/jit-mframe-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-mframe-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-MFRAME PASS"
+        for mode in 1 2 3; do
+            for cache in 0 1; do
+                out=$(INFERNO_WIN_JIT_MFRAME=$mode INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-mframe-probe.dis </dev/null 2>&1)
+                printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMframeTarget native mframe helper executed'
+                printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMframeTarget native mframe stack extension'
+                printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE mframe [0-9]+ [1-9][0-9]*$'
+                printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MFRAME PASS'
+                if [ "$mode" != 1 ]; then
+                    printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMframeTarget native mframe block fused'
+                    printf '%s\n' "$out" | grep -E '^AMD64 JIT MFRAME fused [1-9][0-9]*$'
+                    if [ "$mode" = 3 ]; then
+                        printf '%s\n' "$out" | awk '
+                            /^AMD64 JIT PROFILE mframe / { n=$6 }
+                            /^AMD64 JIT MFRAME fused / { f=$5 }
+                            END { exit !(n>0 && n==f) }'
+                        printf '%s\n' 'HOSTED64-AMD64-JIT-MFRAME-FUSED-ONLY PASS'
+                    fi
+                else
+                    printf '%s\n' "$out" | grep -Fx 'AMD64 JIT MFRAME fused 0'
+                fi
+            done
+        done
+        out=$(INFERNO_WIN_JIT_MFRAME= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-mframe-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MFRAME PASS'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE mframe [1-9][0-9]* 0$'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-MFRAME-DEFAULT-OFF PASS'
         # Profiling must count actual native and interpreted dispatches.
         out=$("$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-array-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ARRAY PASS'

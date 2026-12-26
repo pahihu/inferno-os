@@ -405,6 +405,25 @@ OP(mframe)
 	DBG("\t\tframe at *R.d 0x%p is\n", *(intptr**)R.d);
 	if(0) showframe((void *)f, t);
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Reconstruct exactly the operand registers normally installed by dec.c.
+ * In particular, extend() can replace R.s and update SP/TS/EX. MFRAME
+ * does not transfer FP, MP, M or PC, so the existing terminal return
+ * protocol is sufficient. Keep the allocator and pointer-map setup shared. */
+uintptr __attribute__((ms_abi))
+hostjitmframe(Modlink **src, void **dst, WORD *middle, WORD immediate)
+{
+	R.s = src;
+	R.d = dst;
+	if(middle == nil){
+		R.t = immediate;
+		R.m = &R.t;
+	}else
+		R.m = middle;
+	mframe();
+	return 0;
+}
+#endif
 void
 acheck(int tsz, int sz)
 {
@@ -1760,7 +1779,7 @@ showprog(Prog *p)
  * counts count dispatches (including trapping instructions). No profiling
  * calls are made from generated code or the host fault handler. */
 static uvlong jitcounts[2][MAXDIS], jitcount, jitlast;
-static uvlong jitblocks, jitmovpfused;
+static uvlong jitblocks, jitmovpfused, jitmframefused;
 
 static void
 jitprofile(Inst *pc, int n, int native, int final)
@@ -1776,6 +1795,8 @@ jitprofile(Inst *pc, int n, int native, int final)
 		jitblocks++;
 		if(n > 1 && pc[n-1].op == IMOVP)
 			jitmovpfused++;
+		if(n > 1 && pc[n-1].op == IMFRAME)
+			jitmframefused++;
 	}
 	jitcount += n;
 	if(jitcount-jitlast < 1000000 && !final)
@@ -1788,6 +1809,7 @@ jitprofile(Inst *pc, int n, int native, int final)
 				disopname(op), jitcounts[0][op], jitcounts[1][op]);
 	fprint(2, "AMD64 JIT BLOCKS total %llud movp-fused %llud\n",
 		jitblocks, jitmovpfused);
+	fprint(2, "AMD64 JIT MFRAME fused %llud\n", jitmframefused);
 	fprint(2, "AMD64 JIT PROFILE end\n");
 }
 #endif

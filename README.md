@@ -268,17 +268,21 @@ for the raw measurements and tested revision.
   Mode `INFERNO_WIN_JIT_MOVP=3` runs MOVP natively only when a completed
   prefix shares its dispatch; standalone and independently entered
   terminal instructions remain interpreted. The default retains interpreted
-  MOVP pending native Windows qualification and performance tuning. Frame
-  allocation, calls, array slicing and other complex operations remain interpreted. Code pages
-  transition from RW to RX using VirtualAlloc
+  MOVP pending native Windows qualification and performance tuning. Module
+  frame allocation (MFRAME) is experimental with the same modes under
+  `INFERNO_WIN_JIT_MFRAME=1/2/3` (default off). Its helper resolves the three
+  operands and invokes the interpreter's existing frame allocation and stack
+  extension, including pointer-map initialization. Module calls, local frame
+  allocation, array slicing and other complex operations remain interpreted.
+  Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.
   `-c3` additionally prints cumulative per-opcode dispatch histograms to
   stderr every million instructions and at top-level Dis returns/exits.
   Each opcode row contains interpreted dispatches then completed native
   instructions. The separate BLOCKS row counts completed native block
-  dispatches and fused MOVP terminals. Profiling is not suitable for timing
-  runs.
+  dispatches and fused MOVP terminals; the MFRAME row counts fused MFRAME
+  terminals. Profiling is not suitable for timing runs.
   Experimental register reuse is opt-in via `INFERNO_WIN_JIT_CACHE=1`;
   the verified fused backend remains the default. Direct full-width scalar
   and SSE2 chains reuse their preceding result;
@@ -290,7 +294,9 @@ for the raw measurements and tested revision.
   dependency profiles (cache enabled by default), including Polyhedra, Tk and
   in-Dis Limbo compilation. Compare all four MOVP modes with
   `tests/hosted64/benchmark-movp.sh 5 5`: warmed Polyhedra scans, native
-  scalar JIT enabled throughout, measured inside Dis without profiling.
+  scalar JIT enabled throughout, measured inside Dis without profiling. Run
+  `tests/hosted64/benchmark-mframe.sh 5 5` for the same comparison of MFRAME
+  modes with MOVP fixed (default mode 3).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

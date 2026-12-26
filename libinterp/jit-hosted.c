@@ -53,7 +53,7 @@ struct JitModule {
 	int slot, slots;
 	int reported, features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	int fused, partial, shortreported, movpfused;
+	int fused, partial, shortreported, movpfused, mframefused, mframeextend;
 #endif
 	JitEntry entry[1];
 };
@@ -72,7 +72,22 @@ static int nslots = JitSlots;
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
 static int jitoptimize;
-static int jitmanaged;
+static int jitmanaged, jitmframes;
+
+static int
+jithelpermode(char *name)
+{
+	char *opt = getenv(name);
+	return opt == nil ? 0 : strcmp(opt, "1") == 0 ? 1 :
+		strcmp(opt, "2") == 0 ? 2 : strcmp(opt, "3") == 0 ? 3 : 0;
+}
+
+static int
+jitfusedonly(int features)
+{
+	return ((features & JitMovp) && jitmanaged == 3) ||
+		((features & JitMframe) && jitmframes == 3);
+}
 #endif
 
 int
@@ -89,11 +104,9 @@ hostjitinit(void)
 	{
 		char *opt = getenv("INFERNO_WIN_JIT_CACHE");
 		jitoptimize = opt != nil && strcmp(opt, "1") == 0;
-		opt = getenv("INFERNO_WIN_JIT_MOVP");
-		/* Helper dispatch is experimental until native
-		 * Windows measurements justify enabling it by default. */
-		jitmanaged = opt == nil ? 0 : strcmp(opt, "1") == 0 ? 1 :
-			strcmp(opt, "2") == 0 ? 2 : strcmp(opt, "3") == 0 ? 3 : 0;
+		/* Helpers remain experimental pending native Windows tests. */
+		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
+		jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME");
 	}
 #endif
 #ifdef NT_AMD64
@@ -180,7 +193,8 @@ jitencode(Module *m, int index, JitEmit *e)
 {
 	uintptr pc, base, off;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	if(!jitmanaged && m->prog[index].op == IMOVP)
+	if((!jitmanaged && m->prog[index].op == IMOVP) ||
+	   (!jitmframes && m->prog[index].op == IMFRAME))
 		return 0;
 #endif
 	if(!jitemit(&m->prog[index], e))
@@ -188,6 +202,9 @@ jitencode(Module *m, int index, JitEmit *e)
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	if(jitmanaged >= 2 && (e->features & JitMovp) &&
 	   !jitbindmovp(e, hostjitmovp))
+		return 0;
+	if((e->features & JitMframe) &&
+	   !jitbindmframe(e, hostjitmframe, jitmframes >= 2))
 		return 0;
 #endif
 	if(e->kind == JitBranch){
@@ -266,7 +283,7 @@ hostjitcompile(Module *m)
 			 * completed prefix using the failing instruction's PC. */
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 			if((n && e.kind == JitSingle) ||
-			   (!n && jitmanaged == 3 && e.kind == JitTail))
+			   (!n && e.kind == JitTail && jitfusedonly(e.features)))
 #else
 			if(n && (e.kind == JitGuard || e.kind == JitSingle ||
 			   (e.features & JitReals)))
@@ -388,7 +405,7 @@ hostjitcompile(Module *m)
 		 * a separate native dispatch (including after a short quantum
 		 * or completed-prefix fallback). Keep their ownfeatures for
 		 * accounting, but leave the independent entry disabled. */
-		if(jitmanaged == 3 && kind == JitTail)
+		if(kind == JitTail && jitfusedonly(j->entry[i-1].ownfeatures))
 			j->entry[i-1].n = 0;
 #endif
 	}
@@ -459,6 +476,7 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 	uint off, fp, mp;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	int shortentry = 0, failed = 0;
+	uchar *oldex;
 #endif
 
 	j = m->jit;
@@ -501,6 +519,7 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	/* R9 remains live, and each guarded or FP operation publishes its
 	 * precise post-instruction PC. 2 is reserved for a failed guard. */
+	oldex = R.EX;
 	result = fn(R.FP, R.MP, b->kind == JitSingle && (b->features & JitMovp) ? hostjitmovp : nil, &R.PC);
 	if(result == JitGuardFailed){
 		failed = 1;
@@ -542,6 +561,14 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			for(k = 0; k < done; k++)
 				features |= j->entry[index+k].ownfeatures;
 		}
+		if(!j->mframefused && done > 1 && (features & JitMframe)){
+			j->mframefused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native mframe block fused\n", m->name);
+		}
+		if(!j->mframeextend && (features & JitMframe) && oldex != R.EX){
+			j->mframeextend = 1;
+			print(HOSTJIT_ARCH " JIT: %s native mframe stack extension\n", m->name);
+		}
 		if(!j->movpfused && done > 1 && (features & JitMovp)){
 			j->movpfused = 1;
 			print(HOSTJIT_ARCH " JIT: %s native movp block fused\n", m->name);
@@ -571,6 +598,8 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			print(HOSTJIT_ARCH " JIT: %s native array index executed\n", m->name);
 		if(features & JitIndirect)
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
+		if(features & JitMframe)
+			print(HOSTJIT_ARCH " JIT: %s native mframe helper executed\n", m->name);
 		if(features & JitMovp)
 			print(HOSTJIT_ARCH " JIT: %s native movp helper executed\n", m->name);
 		if(features & JitLea)
