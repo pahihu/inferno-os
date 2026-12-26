@@ -130,7 +130,7 @@ if [ -n "$jitarch" ]; then
     if [ "$jitarch" = AMD64 ]; then
         # The cache backend is experimental; test it explicitly, and also
         # verify that the default reference path retains its old behavior.
-        export INFERNO_WIN_JIT_CACHE=1
+        export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=1
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
         if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
@@ -174,6 +174,23 @@ if [ -n "$jitarch" ]; then
             printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitAddressProbe native indirect branch executed'
             printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ADDRESS PASS'
         done
+        "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-movp-probe.dis" tests/hosted64/jit-movp-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-movp-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-MOVP PASS"
+        for cache in 0 1; do
+            out=$(INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-movp-probe.dis </dev/null 2>&1)
+            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMovpProbe native movp helper executed'
+            printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE movp [0-9]+ [1-9][0-9]*$'
+            printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MOVP PASS'
+        done
+        out=$(INFERNO_WIN_JIT_MOVP= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-movp-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MOVP PASS'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE movp [1-9][0-9]* 0$'
+        if printf '%s\n' "$out" | grep -q 'native movp helper executed'; then
+            echo 'MOVP helper unexpectedly active with opt-out' >&2
+            exit 1
+        fi
+        printf '%s\n' 'HOSTED64-AMD64-JIT-MOVP-DEFAULT-OFF PASS'
         # Profiling must count actual native and interpreted dispatches.
         out=$("$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-array-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ARRAY PASS'

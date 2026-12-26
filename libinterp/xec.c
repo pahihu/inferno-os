@@ -256,21 +256,40 @@ OP(indb)
 	Array *a = indexarray(i);
 	P(m) = (WORD*)(a->data+i*sizeof(BYTE));
 }
-OP(movp)
+static inline void
+movpslots(WORD **src, WORD **dst)
 {
 	Heap *h;
 	WORD *dv, *sv;
 
-	sv = P(s);
+	sv = *src;
 	if(sv != H) {
 		h = D2H(sv);
 		h->ref++;
 		Setmark(h);
 	}
-	dv = P(d);
-	P(d) = sv;
+	dv = *dst;
+	*dst = sv;
 	destroy(dv);
 }
+
+OP(movp)
+{
+	movpslots(R.s, R.d);
+}
+
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Same write barrier and retain-before-release semantics as Dis.
+ * The native entry already published R.PC and resolved both addresses. */
+uintptr __attribute__((ms_abi))
+hostjitmovp(WORD **src, WORD **dst)
+{
+	R.s = src;
+	R.d = R.m = dst;
+	movpslots(src, dst);
+	return 0;
+}
+#endif
 OP(movmp)
 {
 	Type *t;

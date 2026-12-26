@@ -1,16 +1,19 @@
 /*
- * Microsoft x64 leaf-block encoder.
+ * Microsoft x64 hybrid encoder.
  * RCX = Dis frame, RDX = module data. RAX, R8, R9, R10 and R11
  * are volatile scratch; no calls, stack use or nonvolatile registers.
  * R9 is the fourth ABI argument, a pointer to R.PC. Linear instructions
  * preserve it so each direct SSE2 operation can publish its precise Dis PC
  * before executing. Guarded instructions also preserve R9.
- * Keep both frame/module argument registers live across each instruction.
+ * Keep both frame/module argument registers live across each leaf instruction.
+ * Standalone helper entries instead tail-jump using the third argument R8;
+ * they inherit the original caller's return address and ABI shadow space.
  */
 enum { JitMaxBytes = 512, JitBlockMax = 16 };
 enum { JitLinear, JitBranch, JitGuard, JitSingle };
 enum { JitGuardFailed = 2 };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048 };
+typedef uintptr (__attribute__((ms_abi)) *JitHelper)(WORD**, WORD**);
 typedef struct JitEmit JitEmit;
 struct JitEmit {
 	uchar w[JitMaxBytes];
@@ -422,6 +425,49 @@ jitlea(Inst *i, JitEmit *e)
 	return e->n;
 }
 
+/* Resolve a managed pointer SLOT, without reading or changing its
+ * reference. Direct destinations cannot overwrite the frame header.
+ * Only the Dis nil sentinel is accepted as an immediate pointer. */
+static int
+jitptrslot(JitEmit *e, int mode, Adr *a, int reg, int store)
+{
+	int base;
+
+	if(mode & AIND)
+		return jitaddress(e, mode, a, sizeof(WORD*), reg);
+	if(mode == AIMM && !store && a->imm == (intptr)H){
+		jb(e, 0x48 | (reg>>3)); jb(e, 0xb8 | (reg&7));
+		jimm(e, (uintptr)&a->imm, 8);
+		return 1;
+	}
+	base = jitbase(e, mode, a->ind, sizeof(WORD*), store);
+	if(base < 0)
+		return 0;
+	jb(e, 0x48 | ((reg>>3)<<2)); jb(e, 0x8d);
+	jb(e, 0x80 | ((reg&7)<<3) | base); jimm(e, a->ind, 4);
+	return 1;
+}
+
+/* This is deliberately not a C call inside a leaf block. A standalone
+ * entry resolves both slots, publishes the Dis PC and tail-jumps to the
+ * ABI-compatible runtime helper. No generated stack frame needs SEH
+ * unwind metadata, including if destroy() raises a Dis exception.
+ * Preserve R8 (helper) and R9 (PC slot) until the transfer. */
+static int
+jitmovp(Inst *i, JitEmit *e)
+{
+	if(i->op != IMOVP || (i->add & ARM) != AXNON ||
+	   !jitptrslot(e, USRC(i->add), &i->s, Jax, 0) ||
+	   !jitptrslot(e, UDST(i->add), &i->d, J10, 1))
+		return 0;
+	jreg(e, 0x89, Jcx, Jax);
+	jreg(e, 0x89, Jdx, J10);
+	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe0); /* jmp r8 */
+	e->kind = JitSingle;
+	e->features |= JitMovp;
+	return e->n;
+}
+
 static int
 jitemitbody(Inst *i, JitEmit *e)
 {
@@ -435,6 +481,9 @@ jitemitbody(Inst *i, JitEmit *e)
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	if(jitlea(i, e))
+		return e->n;
+	memset(e, 0, sizeof(*e));
+	if(jitmovp(i, e))
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	sz = dsz = 8;
@@ -474,7 +523,7 @@ jitemitbody(Inst *i, JitEmit *e)
 	case ICVTFW: case ICVTFL: real = 1; binary = 0; break;
 	case ICVTRF: sz = 4; real = 1; binary = 0; break;
 	case ICVTFR: dsz = 4; real = 1; binary = 0; break;
-	/* Managed pointer operations and other complex instructions stay Dis. */
+	/* Other managed operations and complex instructions stay Dis. */
 	default: return 0;
 	}
 	msz = shift ? dsz : sz;
@@ -539,7 +588,7 @@ jitemit(Inst *i, JitEmit *e)
 
 	if(!jitemitbody(i, e))
 		return 0;
-	if(e->kind == JitGuard || (e->features & JitIndirectBranch)){
+	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp))){
 		memset(&pc, 0, sizeof pc);
 		jitfpc(&pc, i);
 		if(e->n+pc.n > sizeof e->w)

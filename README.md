@@ -256,8 +256,16 @@ for the raw measurements and tested revision.
   indirect byte/word/big/real conditional branches with static targets.
   Guarded operations share native blocks with
   precise partial fallback. Real-to-integer conversions use SSE2 for finite
-  magnitudes below 2^62; other values, managed pointer stores, calls and GC
-  remain interpreted. Code pages transition from RW to RX using VirtualAlloc
+  magnitudes below 2^62; other values remain interpreted. Managed pointer
+  assignment (MOVP) uses standalone native entries that resolve direct or
+  guarded indirect slots (including immediate Dis nil) and tail-jump to
+  the shared interpreter retain/mark/store/release helper. These entries
+  preserve the Microsoft ABI shadow space and precise Dis PC without
+  creating a generated stack frame. Enable this experimental path using
+  `INFERNO_WIN_JIT_MOVP=1`; the default retains interpreted MOVP pending
+  native Windows qualification and performance tuning. Frame allocation, calls, array
+  slicing and other complex operations remain interpreted. Code pages
+  transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.
   `-c3` additionally prints cumulative per-opcode dispatch histograms to

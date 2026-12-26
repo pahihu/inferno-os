@@ -434,6 +434,9 @@ extern int hostjitinit(void);
 extern int hostjitcompile(Module*);
 extern int hostjitrun(Module*, int, int, Inst**);
 extern void hostjitfree(Module*);
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
+#endif
 #endif
 extern	void		cqadd(Progq**, Prog*);
 extern	void		cqdel(Progq**);

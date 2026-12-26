@@ -32,8 +32,15 @@
   memsum64, memevent64, and memprof64 for full-width host addresses.
 - Windows x64 uses the hybrid AMD64 JIT, opt-in with -c1. The native
   Microsoft ABI leaf blocks must not call C, touch the host stack or use
-  nonvolatile registers. Reserve separate pages using VirtualAlloc, publish
-  RW to RX and flush the instruction cache. Use SSE2 with the current
+  nonvolatile registers. Standalone MOVP helper entries may tail-jump to
+  the ABI-compatible runtime helper using the caller's existing return
+  address and shadow space; they must not be fused or create a host
+  stack frame. Resolve and guard both slots before entering the helper and
+  publish the exact post-instruction PC. Use the interpreter's shared
+  retain/mark/store/release operation. Keep the helper opt-in via
+  INFERNO_WIN_JIT_MOVP=1 pending native Windows measurements. Reserve
+  separate pages using VirtualAlloc, publish RW to RX and flush the
+  instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must
   publish the exact post-instruction Dis PC before each FP operation;
   guarded AMD64 instructions may share blocks only when they preserve R9
@@ -52,8 +59,9 @@
   interior pointer. ILEA stores a raw address, not a managed reference.
   Indirect scalar branches must publish the exact PC before reading any
   pointer slot and terminate their block; guard failure is distinct from
-  taken/not-taken. Keep managed pointer stores and unsupported operations
-  in Dis. Require native execution evidence on Windows and use the Linux
+  taken/not-taken. Keep other managed pointer operations and unsupported
+  operations in Dis; module transfers require a separate scheduler/PC
+  design. Require native execution evidence on Windows and use the Linux
   Microsoft-ABI encoder regression for local verification. Test physical
   toolbar/menu input in both modes after building, in addition to the
   automated --wm-pointer regression (INFERNO_WIN_JIT=1 for native blocks).

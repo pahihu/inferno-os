@@ -21,7 +21,7 @@
 typedef uchar JitUnit;
 #define JitRet 0xc3
 static const JitUnit jitpad[] = {0xf3, 0x0f, 0x1e, 0xfa}; /* ENDBR64 */
-typedef uintptr (__attribute__((ms_abi)) *JitFn)(uchar*, uchar*, void*, Inst**);
+typedef uintptr (__attribute__((ms_abi)) *JitFn)(uchar*, uchar*, JitHelper, Inst**);
 #else
 #include "jit-arm64-emit.h"
 typedef uint JitUnit;
@@ -72,6 +72,7 @@ static int nslots = JitSlots;
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
 static int jitoptimize;
+static int jitmanaged;
 #endif
 
 int
@@ -88,6 +89,10 @@ hostjitinit(void)
 	{
 		char *opt = getenv("INFERNO_WIN_JIT_CACHE");
 		jitoptimize = opt != nil && strcmp(opt, "1") == 0;
+		opt = getenv("INFERNO_WIN_JIT_MOVP");
+		/* Standalone helper dispatch is experimental until native
+		 * Windows measurements justify enabling it by default. */
+		jitmanaged = opt != nil && strcmp(opt, "1") == 0;
 	}
 #endif
 #ifdef NT_AMD64
@@ -173,6 +178,10 @@ static int
 jitencode(Module *m, int index, JitEmit *e)
 {
 	uintptr pc, base, off;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	if(!jitmanaged && m->prog[index].op == IMOVP)
+		return 0;
+#endif
 	if(!jitemit(&m->prog[index], e))
 		return 0;
 	if(e->kind == JitBranch){
@@ -472,7 +481,7 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	/* R9 remains live, and each guarded or FP operation publishes its
 	 * precise post-instruction PC. 2 is reserved for a failed guard. */
-	result = fn(R.FP, R.MP, nil, &R.PC);
+	result = fn(R.FP, R.MP, (b->features & JitMovp) ? hostjitmovp : nil, &R.PC);
 	if(result == JitGuardFailed){
 		failed = 1;
 		done = R.PC-(m->prog+index)-1;
@@ -538,6 +547,8 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			print(HOSTJIT_ARCH " JIT: %s native array index executed\n", m->name);
 		if(features & JitIndirect)
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
+		if(features & JitMovp)
+			print(HOSTJIT_ARCH " JIT: %s native movp helper executed\n", m->name);
 		if(features & JitLea)
 			print(HOSTJIT_ARCH " JIT: %s native address calculation executed\n", m->name);
 		if(features & JitIndirectBranch)

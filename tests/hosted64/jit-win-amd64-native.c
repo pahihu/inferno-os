@@ -16,12 +16,24 @@
 #include "jit-winmem.h"
 #endif
 
-typedef uintptr (__attribute__((ms_abi)) *Fn)(uchar*, uchar*, void*, Inst**);
+typedef uintptr (__attribute__((ms_abi)) *Fn)(uchar*, uchar*, JitHelper, Inst**);
 static Inst *faultpc;
 static uintptr frame[32], data[32];
 static uchar *code;
 static usize pagesize;
 static int fails;
+static int helpercalls;
+static WORD **helpersrc, **helperdst;
+
+static uintptr __attribute__((ms_abi))
+testmovp(WORD **src, WORD **dst)
+{
+	helpercalls++;
+	helpersrc = src;
+	helperdst = dst;
+	*dst = *src;
+	return 0;
+}
 
 static void
 check(int ok, char *message)
@@ -95,7 +107,7 @@ runfrom(Inst *inst, int n, int start)
 	}
 #endif
 	{
-		uintptr r = ((Fn)(code+off[start]))((uchar*)frame, (uchar*)data, nil, &faultpc);
+		uintptr r = ((Fn)(code+off[start]))((uchar*)frame, (uchar*)data, testmovp, &faultpc);
 #ifdef _WIN64
 		check(winjitdecommit(code, pagesize), "decommit");
 #endif
@@ -402,8 +414,55 @@ arraytests(void)
 	values[1] = bits(2.0);
 	values[2] = bits(3.0);
 	check(run(&i, 1) == 0 && values[2] == bits(5.0), "indirect real arithmetic");
+
+}
+
+/* The helper must receive resolved slots, not the pointer values, and
+ * the exact post-instruction PC. Guards must never enter the helper. */
+static void
+movptests(void)
+{
+	Inst i;
+	JitEmit e;
+	uintptr slots[3];
+	int calls;
+
+	memset(&i, 0, sizeof i);
 	i.op = IMOVP;
-	check(!jitemit(&i, &e), "GC-managed pointer store remains Dis");
+	i.add = SRC(AMP)|DST(AFP)|AXNON;
+	i.s.ind = 16;
+	i.d.ind = 64;
+	data[2] = (uintptr)slots;
+	frame[8] = (uintptr)H;
+	check(jitemit(&i, &e) && e.kind == JitSingle, "movp standalone helper");
+	check(run(&i, 1) == 0 && frame[8] == data[2] &&
+	      helpersrc == (WORD**)&data[2] && helperdst == (WORD**)&frame[8] &&
+	      faultpc == &i+1, "movp direct slot ABI and PC");
+	i.add = SRC(AIMM)|DST(AFP)|AXNON;
+	i.s.imm = (intptr)H;
+	check(run(&i, 1) == 0 && frame[8] == (uintptr)H, "movp immediate Dis nil");
+	i.s.imm = 42;
+	check(!jitemit(&i, &e), "non-nil immediate managed pointer rejected");
+	i.add = SRC(AIND|AMP)|DST(AIND|AFP)|AXNON;
+	i.s.i.f = 16; i.s.i.s = 8;
+	i.d.i.f = 64; i.d.i.s = 16;
+	data[2] = frame[8] = (uintptr)slots;
+	slots[1] = (uintptr)&i; slots[2] = (uintptr)H;
+	check(run(&i, 1) == 0 && slots[2] == slots[1] &&
+	      helpersrc == (WORD**)&slots[1] && helperdst == (WORD**)&slots[2],
+	      "movp indirect slots");
+	calls = helpercalls;
+	frame[8] = (uintptr)H;
+	check(run(&i, 1) == JitGuardFailed && helpercalls == calls &&
+	      slots[2] == slots[1] && faultpc == &i+1, "movp guard before helper");
+	frame[8] = (uintptr)slots;
+	data[2] = (uintptr)-4;
+	check(run(&i, 1) == JitGuardFailed && helpercalls == calls,
+	      "movp wrapped slot rejected");
+	i.add = SRC(AMP)|DST(AFP)|AXNON;
+	i.s.ind = 16;
+	i.d.ind = 0;
+	check(!jitemit(&i, &e), "movp frame header rejected");
 }
 
 /* Earlier writes must survive a later failed guard, and a suffix must
@@ -787,6 +846,7 @@ main(void)
 	indirectbranchtraptest();
 #endif
 	arraytests();
+	movptests();
 	fusiontests();
 	cachetests();
 	leatests();

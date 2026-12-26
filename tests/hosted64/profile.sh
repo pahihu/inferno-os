@@ -21,6 +21,8 @@ test -x "$emu"
 unset EMU
 export INFERNO_WIN_JIT_CACHE=${INFERNO_WIN_JIT_CACHE:-1}
 printf 'Experimental AMD64 cache: %s\n' "$INFERNO_WIN_JIT_CACHE"
+export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-1}
+printf 'AMD64 MOVP helper: %s\n' "$INFERNO_WIN_JIT_MOVP"
 mkdir -p tmp/hosted64-profile
 for probe in polyhedra tk-canvas tk-startup; do
     "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-profile/$probe.dis" "tests/hosted64/$probe-probe.b"
