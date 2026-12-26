@@ -22,7 +22,7 @@ static uintptr frame[32], data[32];
 static uchar *code;
 static usize pagesize;
 static int fails;
-static int helpercalls;
+static int helpercalls, bindmovp;
 static WORD **helpersrc, **helperdst;
 
 static uintptr __attribute__((ms_abi))
@@ -59,6 +59,8 @@ runfrom(Inst *inst, int n, int start)
 			check(0, "missing native lowering");
 			return 0;
 		}
+		if(bindmovp && (e.features & JitMovp))
+			check(jitbindmovp(&e, testmovp), "bind terminal MOVP helper");
 		memset(&next, 0, sizeof next);
 		memset(&reload[k], 0, sizeof reload[k]);
 		if(jitfast(inst+k, &fast, &cache, &next, &reload[k])){
@@ -465,6 +467,54 @@ movptests(void)
 	check(!jitemit(&i, &e), "movp frame header rejected");
 }
 
+/* A prefix may clobber the third ABI argument, R8. The terminal must
+ * bind its own helper address and not depend on the entry registers other
+ * than the frame/module bases and PC slot. Test independent suffixes and
+ * both prefix and terminal guard failures. */
+static void
+movpfusiontests(void)
+{
+	Inst i[2];
+	uintptr slots[3];
+	int calls;
+
+	memset(i, 0, sizeof i);
+	i[0].op = IDIVW;
+	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[0].s.ind = 16;
+	i[0].reg = 72;
+	i[0].d.ind = 80;
+	i[1].op = IMOVP;
+	i[1].add = SRC(AIND|AMP)|DST(AIND|AFP)|AXNON;
+	i[1].s.i.f = 24; i[1].s.i.s = 8;
+	i[1].d.i.f = 64; i[1].d.i.s = 16;
+	data[2] = 3;
+	data[3] = frame[8] = (uintptr)slots;
+	frame[9] = 30;
+	slots[1] = (uintptr)i;
+	slots[2] = (uintptr)H;
+	bindmovp = 1;
+	calls = helpercalls;
+	check(run(i, 2) == 0 && frame[10] == 10 && slots[2] == slots[1] &&
+	      helpercalls == calls+1 && faultpc == i+2, "fused MOVP after R8 clobber");
+	frame[10] = 99;
+	slots[2] = (uintptr)H;
+	check(runfrom(i, 2, 1) == 0 && frame[10] == 99 &&
+	      slots[2] == slots[1] && faultpc == i+2, "fused MOVP suffix entry");
+	calls = helpercalls;
+	data[2] = 0;
+	slots[2] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && frame[10] == 99 &&
+	      helpercalls == calls && slots[2] == (uintptr)H &&
+	      faultpc == i+1, "prefix guard skips MOVP");
+	data[2] = 5;
+	frame[8] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && frame[10] == 6 &&
+	      helpercalls == calls && slots[2] == (uintptr)H &&
+	      faultpc == i+2, "MOVP guard preserves completed prefix");
+	bindmovp = 0;
+}
+
 /* Earlier writes must survive a later failed guard, and a suffix must
  * execute independently. Include a branch and SSE2 after a guarded index. */
 static void
@@ -847,6 +897,7 @@ main(void)
 #endif
 	arraytests();
 	movptests();
+	movpfusiontests();
 	fusiontests();
 	cachetests();
 	leatests();

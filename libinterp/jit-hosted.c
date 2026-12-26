@@ -53,7 +53,7 @@ struct JitModule {
 	int slot, slots;
 	int reported, features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	int fused, partial, shortreported;
+	int fused, partial, shortreported, movpfused;
 #endif
 	JitEntry entry[1];
 };
@@ -90,9 +90,10 @@ hostjitinit(void)
 		char *opt = getenv("INFERNO_WIN_JIT_CACHE");
 		jitoptimize = opt != nil && strcmp(opt, "1") == 0;
 		opt = getenv("INFERNO_WIN_JIT_MOVP");
-		/* Standalone helper dispatch is experimental until native
+		/* Helper dispatch is experimental until native
 		 * Windows measurements justify enabling it by default. */
-		jitmanaged = opt != nil && strcmp(opt, "1") == 0;
+		jitmanaged = opt == nil ? 0 : strcmp(opt, "1") == 0 ? 1 :
+			strcmp(opt, "2") == 0 ? 2 : strcmp(opt, "3") == 0 ? 3 : 0;
 	}
 #endif
 #ifdef NT_AMD64
@@ -184,6 +185,11 @@ jitencode(Module *m, int index, JitEmit *e)
 #endif
 	if(!jitemit(&m->prog[index], e))
 		return 0;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	if(jitmanaged >= 2 && (e->features & JitMovp) &&
+	   !jitbindmovp(e, hostjitmovp))
+		return 0;
+#endif
 	if(e->kind == JitBranch){
 		pc = (uintptr)m->prog[index].d.ins;
 		base = (uintptr)m->prog;
@@ -259,7 +265,8 @@ hostjitcompile(Module *m)
 			/* ARM64 retains standalone guards. AMD64 can return the
 			 * completed prefix using the failing instruction's PC. */
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-			if(n && e.kind == JitSingle)
+			if((n && e.kind == JitSingle) ||
+			   (!n && jitmanaged == 3 && e.kind == JitTail))
 #else
 			if(n && (e.kind == JitGuard || e.kind == JitSingle ||
 			   (e.features & JitReals)))
@@ -313,7 +320,7 @@ hostjitcompile(Module *m)
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 		/* Non-branch success has a normalized return value, even
 		 * when the final scalar instruction leaves 2 in RAX. */
-		if(kind != JitBranch){
+		if(kind != JitBranch && kind != JitTail){
 			buf[pos++] = 0x31; buf[pos++] = 0xc0; /* xor eax,eax */
 		}
 #endif
@@ -376,6 +383,19 @@ hostjitcompile(Module *m)
 			features |= b->features;
 			b->features = features;
 		}
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		/* Fused-only terminals are reachable by fallthrough, not by
+		 * a separate native dispatch (including after a short quantum
+		 * or completed-prefix fallback). Keep their ownfeatures for
+		 * accounting, but leave the independent entry disabled. */
+		if(jitmanaged == 3 && kind == JitTail)
+			j->entry[i-1].n = 0;
+#endif
+	}
+	if(pos == 0){
+		free(buf);
+		free(j);
+		return 1;
 	}
 	size = pos*sizeof(JitUnit);
 	slots = (size+slotsize-1)/slotsize;
@@ -481,7 +501,7 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	/* R9 remains live, and each guarded or FP operation publishes its
 	 * precise post-instruction PC. 2 is reserved for a failed guard. */
-	result = fn(R.FP, R.MP, (b->features & JitMovp) ? hostjitmovp : nil, &R.PC);
+	result = fn(R.FP, R.MP, b->kind == JitSingle && (b->features & JitMovp) ? hostjitmovp : nil, &R.PC);
 	if(result == JitGuardFailed){
 		failed = 1;
 		done = R.PC-(m->prog+index)-1;
@@ -521,6 +541,10 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			features = 0;
 			for(k = 0; k < done; k++)
 				features |= j->entry[index+k].ownfeatures;
+		}
+		if(!j->movpfused && done > 1 && (features & JitMovp)){
+			j->movpfused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native movp block fused\n", m->name);
 		}
 		if(!j->fused && done > 1 &&
 		   (features & (JitArrays|JitIndirect)) == (JitArrays|JitIndirect)){

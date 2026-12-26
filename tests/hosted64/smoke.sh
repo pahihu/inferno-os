@@ -130,7 +130,7 @@ if [ -n "$jitarch" ]; then
     if [ "$jitarch" = AMD64 ]; then
         # The cache backend is experimental; test it explicitly, and also
         # verify that the default reference path retains its old behavior.
-        export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=1
+        export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
         if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
@@ -177,11 +177,32 @@ if [ -n "$jitarch" ]; then
         "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-movp-probe.dis" tests/hosted64/jit-movp-probe.b
         out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-movp-probe.dis </dev/null)
         test "$out" = "HOSTED64-JIT-MOVP PASS"
-        for cache in 0 1; do
-            out=$(INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-movp-probe.dis </dev/null 2>&1)
-            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMovpProbe native movp helper executed'
-            printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE movp [0-9]+ [1-9][0-9]*$'
-            printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MOVP PASS'
+        for mode in 1 2 3; do
+            for cache in 0 1; do
+                out=$(INFERNO_WIN_JIT_MOVP=$mode INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-movp-probe.dis </dev/null 2>&1)
+                printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMovpProbe native movp helper executed'
+                printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE movp [0-9]+ [1-9][0-9]*$'
+                printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MOVP PASS'
+                if [ "$mode" != 1 ]; then
+                    printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMovpProbe native movp block fused'
+                    printf '%s\n' "$out" | grep -E '^AMD64 JIT BLOCKS total [0-9]+ movp-fused [1-9][0-9]*$'
+                    if [ "$mode" = 3 ]; then
+                        # Every completed native MOVP must have shared a
+                        # dispatch; standalone/suffix MOVPs stay in Dis.
+                        printf '%s\n' "$out" | awk '
+                            /^AMD64 JIT PROFILE movp / { n=$6 }
+                            /^AMD64 JIT BLOCKS total / { f=$7 }
+                            END { exit !(n>0 && n==f) }'
+                        printf '%s\n' 'HOSTED64-AMD64-JIT-MOVP-FUSED-ONLY PASS'
+                    fi
+                else
+                    printf '%s\n' "$out" | grep -E '^AMD64 JIT BLOCKS total [0-9]+ movp-fused 0$'
+                    if printf '%s\n' "$out" | grep -q 'native movp block fused'; then
+                        echo 'MOVP fusion unexpectedly active in standalone mode' >&2
+                        exit 1
+                    fi
+                fi
+            done
         done
         out=$(INFERNO_WIN_JIT_MOVP= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-movp-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MOVP PASS'

@@ -1760,6 +1760,7 @@ showprog(Prog *p)
  * counts count dispatches (including trapping instructions). No profiling
  * calls are made from generated code or the host fault handler. */
 static uvlong jitcounts[2][MAXDIS], jitcount, jitlast;
+static uvlong jitblocks, jitmovpfused;
 
 static void
 jitprofile(Inst *pc, int n, int native, int final)
@@ -1771,6 +1772,11 @@ jitprofile(Inst *pc, int n, int native, int final)
 		if(op < MAXDIS)
 			jitcounts[native][op]++;
 	}
+	if(native){
+		jitblocks++;
+		if(n > 1 && pc[n-1].op == IMOVP)
+			jitmovpfused++;
+	}
 	jitcount += n;
 	if(jitcount-jitlast < 1000000 && !final)
 		return;
@@ -1780,6 +1786,8 @@ jitprofile(Inst *pc, int n, int native, int final)
 		if(jitcounts[0][op] || jitcounts[1][op])
 			fprint(2, "AMD64 JIT PROFILE %s %llud %llud\n",
 				disopname(op), jitcounts[0][op], jitcounts[1][op]);
+	fprint(2, "AMD64 JIT BLOCKS total %llud movp-fused %llud\n",
+		jitblocks, jitmovpfused);
 	fprint(2, "AMD64 JIT PROFILE end\n");
 }
 #endif

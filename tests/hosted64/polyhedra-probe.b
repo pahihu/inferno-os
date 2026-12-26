@@ -11,6 +11,9 @@ include "math/polyfill.m";
 
 Probe: module { init: fn(); };
 
+# The benchmark script changes this constant in a scratch source copy.
+Benchrepeats: con 0;
+
 # Polygon scan conversion depends on signed quotient/remainder and wide
 # multiplication. Arguments are loaded at runtime, not constant folded.
 checkarith(x, y: int, b: big)
@@ -33,6 +36,20 @@ init()
     fill := load Polyfill Polyfill->PATH;
     if(fill == nil)
         raise sys->sprint("fail: load %s: %r", Polyfill->PATH);
+    checkpoly(poly, fill);
+    if(Benchrepeats > 0) {
+        start := sys->millisec();
+        for(j := 0; j < Benchrepeats; j++)
+            checkpoly(poly, fill);
+        sys->print("MOVP-BENCH polyhedra %d\n", sys->millisec()-start);
+    }
+    sys->print("HOSTED64-POLYHEDRA PASS\n");
+}
+
+# Hold the loaded module references across the warmup and timed repetitions,
+# so startup and JIT publication are not part of the measured interval.
+checkpoly(poly: Polyhedra, fill: Polyfill)
+{
     (n, p, b) := poly->scanpolyhedra("/lib/polyhedra.all");
     if(n < 2 || p == nil || b == nil || p.name != "pentagonal prism" ||
        p.V != 10 || p.E != 15 || p.F != 7 || p.prv.nxt != p)
@@ -54,5 +71,4 @@ init()
     for(i = 0; i < z.xylen; i++)
         if(z.zbuf0[i] != 16r7fffffff || z.zbuf1[i] != 16r7fffffff)
             raise "fail: z buffer clear";
-    sys->print("HOSTED64-POLYHEDRA PASS\n");
 }

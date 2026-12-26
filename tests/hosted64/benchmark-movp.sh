@@ -1,0 +1,60 @@
+#!/bin/sh
+# A/B/C/D steady-state MOVP timing using the real Polyhedra workload.
+set -eu
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+exe=
+case "$(uname -s)/$(uname -m)" in
+Linux/x86_64)
+    test "${INFERNO_TEST_WIN_AMD64_JIT:-0}" = 1 || {
+        echo 'Linux requires the Microsoft-ABI verification build' >&2; exit 1; }
+    platform=Linux/amd64;;
+MINGW*_NT-*/x86_64|MSYS_NT-*/x86_64)
+    platform=Nt/amd64; exe=.exe
+    ROOT=$(cygpath -m "$ROOT")
+    export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*';;
+*) echo 'MOVP benchmark requires the AMD64 hybrid backend' >&2; exit 1;;
+esac
+reps=${1:-5}
+batches=${2:-5}
+case "$reps" in 3|5|7|9) ;; *) echo "usage: $0 [3|5|7|9] [1|5|10|20]" >&2; exit 1;; esac
+case "$batches" in 1|5|10|20) ;; *) echo "usage: $0 [3|5|7|9] [1|5|10|20]" >&2; exit 1;; esac
+bin="$ROOT/$platform/bin"
+emu="$bin/emu-headless$exe"
+test -x "$emu"
+unset EMU
+export INFERNO_WIN_JIT_CACHE=${INFERNO_WIN_JIT_CACHE:-1}
+mkdir -p tmp
+sed "s/^Benchrepeats: con 0;$/Benchrepeats: con $batches;/" tests/hosted64/polyhedra-probe.b > tmp/hosted64-movp-bench.b
+"$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-movp-bench.dis" tmp/hosted64-movp-bench.b
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+printf 'MOVP benchmark: %s, cache=%s, %s runs/mode, %s scans/run after warmup\n' "$platform" "$INFERNO_WIN_JIT_CACHE" "$reps" "$batches"
+printf 'Modes: 0 interpreted MOVP, 1 standalone, 2 fused terminals, 3 fused-only (all -c1)\n'
+printf 'mode run elapsed_ms\n'
+i=1
+while [ "$i" -le "$reps" ]; do
+    # Rotate first mode and order to limit load/thermal bias.
+    case $((i % 4)) in
+        0) modes='0 1 2 3';; 1) modes='1 2 3 0';;
+        2) modes='2 3 0 1';; 3) modes='3 0 1 2';;
+    esac
+    for mode in $modes; do
+        out=$(INFERNO_WIN_JIT_MOVP=$mode INFERNO_HEADLESS_DRAW=1 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-movp-bench.dis </dev/null)
+        ms=$(printf '%s\n' "$out" | awk '
+            $1 == "MOVP-BENCH" && $2 == "polyhedra" && NF == 3 && $3 ~ /^[0-9]+$/ && $3 > 0 { n++; ms=$3 }
+            $0 == "HOSTED64-POLYHEDRA PASS" { ok++ }
+            END { if(NR != 2 || n != 1 || ok != 1) exit 1; print ms }')
+        printf '%s %s %s\n' "$mode" "$i" "$ms" | tee -a "$work/results"
+    done
+    i=$((i+1))
+done
+printf 'mode median_ms speedup_vs_mode0\n'
+mid=$((reps/2+1))
+base=0
+for mode in 0 1 2 3; do
+    median=$(awk -v m="$mode" '$1==m {print $3}' "$work/results" | sort -n | sed -n "${mid}p")
+    if [ "$mode" = 0 ]; then base=$median; fi
+    awk -v m="$mode" -v t="$median" -v b="$base" 'BEGIN {printf "%d %d %.3fx\n",m,t,b/t}'
+done
+echo 'HOSTED64-AMD64-MOVP-BENCHMARK PASS'

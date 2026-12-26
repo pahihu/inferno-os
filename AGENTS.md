@@ -34,12 +34,15 @@
   Microsoft ABI leaf blocks must not call C, touch the host stack or use
   nonvolatile registers. Standalone MOVP helper entries may tail-jump to
   the ABI-compatible runtime helper using the caller's existing return
-  address and shadow space; they must not be fused or create a host
-  stack frame. Resolve and guard both slots before entering the helper and
-  publish the exact post-instruction PC. Use the interpreter's shared
+  address and shadow space; no generated host stack frame. Experimental
+  fused MOVP entries (modes 2 and 3) may terminate a block after ordinary scalar
+  or guarded instructions, but must bind their helper address independently
+  of R8 and cannot resume in generated code. Resolve and guard both slots
+  before entering the helper and publish the exact post-instruction PC. Use the interpreter's shared
   retain/mark/store/release operation. Keep the helper opt-in via
-  INFERNO_WIN_JIT_MOVP=1 pending native Windows measurements. Reserve
-  separate pages using VirtualAlloc, publish RW to RX and flush the
+  INFERNO_WIN_JIT_MOVP=1 (standalone), 2 (fused terminal), or 3 (fused-only,
+  independent MOVP entries interpreted) pending native Windows measurements.
+  Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must
   publish the exact post-instruction Dis PC before each FP operation;

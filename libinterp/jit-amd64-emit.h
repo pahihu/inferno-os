@@ -6,11 +6,12 @@
  * preserve it so each direct SSE2 operation can publish its precise Dis PC
  * before executing. Guarded instructions also preserve R9.
  * Keep both frame/module argument registers live across each leaf instruction.
- * Standalone helper entries instead tail-jump using the third argument R8;
- * they inherit the original caller's return address and ABI shadow space.
+ * Helper entries tail-jump using R8; standalone entries receive it as
+ * the third ABI argument, fused terminals bind it after all prefix
+ * instructions. Both inherit the caller's return address and shadow space.
  */
 enum { JitMaxBytes = 512, JitBlockMax = 16 };
-enum { JitLinear, JitBranch, JitGuard, JitSingle };
+enum { JitLinear, JitBranch, JitGuard, JitSingle, JitTail };
 enum { JitGuardFailed = 2 };
 enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048 };
 typedef uintptr (__attribute__((ms_abi)) *JitHelper)(WORD**, WORD**);
@@ -597,6 +598,25 @@ jitemit(Inst *i, JitEmit *e)
 		memmove(e->w, pc.w, pc.n);
 		e->n += pc.n;
 	}
+	return e->n;
+}
+
+/* A native prefix can freely clobber R8. Replace the final indirect
+ * jump with an immediate helper binding followed by that same jump.
+ * The PC checkpoint and slot guards emitted by jitemit remain intact,
+ * including for independent suffix entries. The caller must terminate
+ * the block here: no generated continuation or stack frame exists. */
+static int
+jitbindmovp(JitEmit *e, JitHelper helper)
+{
+	if(e->kind != JitSingle || !(e->features & JitMovp) ||
+	   e->n < 3 || e->n+10 > sizeof e->w || helper == nil ||
+	   memcmp(e->w+e->n-3, "\x41\xff\xe0", 3) != 0)
+		return 0;
+	e->n -= 3;
+	jb(e, 0x49); jb(e, 0xb8); jimm(e, (uintptr)helper, 8);
+	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe0); /* jmp r8 */
+	e->kind = JitTail;
 	return e->n;
 }
 

@@ -261,17 +261,24 @@ for the raw measurements and tested revision.
   guarded indirect slots (including immediate Dis nil) and tail-jump to
   the shared interpreter retain/mark/store/release helper. These entries
   preserve the Microsoft ABI shadow space and precise Dis PC without
-  creating a generated stack frame. Enable this experimental path using
-  `INFERNO_WIN_JIT_MOVP=1`; the default retains interpreted MOVP pending
-  native Windows qualification and performance tuning. Frame allocation, calls, array
-  slicing and other complex operations remain interpreted. Code pages
+  creating a generated stack frame. Enable the experimental standalone
+  path with `INFERNO_WIN_JIT_MOVP=1`, or fused terminal helpers with
+  `INFERNO_WIN_JIT_MOVP=2` (scalar/guarded prefix and one MOVP in the
+  same native dispatch; independent suffix entries bind the helper).
+  Mode `INFERNO_WIN_JIT_MOVP=3` runs MOVP natively only when a completed
+  prefix shares its dispatch; standalone and independently entered
+  terminal instructions remain interpreted. The default retains interpreted
+  MOVP pending native Windows qualification and performance tuning. Frame
+  allocation, calls, array slicing and other complex operations remain interpreted. Code pages
   transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.
   `-c3` additionally prints cumulative per-opcode dispatch histograms to
   stderr every million instructions and at top-level Dis returns/exits.
   Each opcode row contains interpreted dispatches then completed native
-  instructions; profiling is not suitable for timing runs.
+  instructions. The separate BLOCKS row counts completed native block
+  dispatches and fused MOVP terminals. Profiling is not suitable for timing
+  runs.
   Experimental register reuse is opt-in via `INFERNO_WIN_JIT_CACHE=1`;
   the verified fused backend remains the default. Direct full-width scalar
   and SSE2 chains reuse their preceding result;
@@ -280,8 +287,11 @@ for the raw measurements and tested revision.
   visible for precise exceptions. Compact single-instruction entries
   cover otherwise short scheduler quanta. Run
   `tests/hosted64/profile.sh` (headless AMD64 hybrid) for application
-  dependency profiles (cache enabled by default), including Polyhedra, Tk and in-Dis Limbo
-  compilation. Do not execute Dis objects produced by the unqualified
+  dependency profiles (cache enabled by default), including Polyhedra, Tk and
+  in-Dis Limbo compilation. Compare all four MOVP modes with
+  `tests/hosted64/benchmark-movp.sh 5 5`: warmed Polyhedra scans, native
+  scalar JIT enabled throughout, measured inside Dis without profiling.
+  Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;
   native kernels, full graphics, optional applications, networking and crypto
