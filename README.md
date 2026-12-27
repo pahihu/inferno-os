@@ -281,8 +281,15 @@ for the raw measurements and tested revision.
   only after all operand guards succeed, before the helper can change the
   scheduler quantum. The ordinary VM loop charges the call itself.
   Independent suffixes use their own prefix length; short quanta and guard
-  fallback do not precharge. Local frame allocation, CALL, RET, array
-  slicing and other complex operations remain interpreted.
+  fallback do not precharge. Native RET
+  is experimental with `INFERNO_WIN_JIT_RET=1/2/3` (default off), using
+  the same prefix debit and transferring exit. The shared interpreter
+  return routine cleans managed references, reclaims stack extensions
+  and restores the caller's module/frame/PC. Root frame returns stay
+  interpreted for process termination. The source module may be destroyed
+  by RET: its opcode snapshot and pre-return diagnostic reporting avoid
+  accessing freed text or JIT metadata. Local frame allocation, CALL,
+  array slicing and other complex operations remain interpreted.
   Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.
@@ -291,7 +298,7 @@ for the raw measurements and tested revision.
   Each opcode row contains interpreted dispatches then completed native
   instructions. The separate BLOCKS row counts completed native block
   dispatches and fused MOVP terminals; the MFRAME row counts fused MFRAME
-  terminals; the MCALL row counts fused MCALL terminals. Profiling is not
+  terminals; the MCALL and RET rows count their fused terminals. Profiling is not
   suitable for timing runs.
   Experimental register reuse is opt-in via `INFERNO_WIN_JIT_CACHE=1`;
   the verified fused backend remains the default. Direct full-width scalar
@@ -308,7 +315,9 @@ for the raw measurements and tested revision.
   `tests/hosted64/benchmark-mframe.sh 5 5` for the same comparison of MFRAME
   modes with MOVP fixed (default mode 3), and
   `tests/hosted64/benchmark-mcall.sh 5 5` for MCALL with MOVP and MFRAME
-  fixed (default mode 3 each).
+  fixed (default mode 3 each), and
+  `tests/hosted64/benchmark-ret.sh 5 5` for RET with MOVP, MFRAME and
+  MCALL fixed (default mode 3 each).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

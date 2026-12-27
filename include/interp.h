@@ -247,7 +247,7 @@ struct REG
 	WORD		st;		/* Source temporary */
 	WORD		dt;		/* Destination temporary */
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	int		jitprefix;	/* MCALL entry's prefix count; live only until terminal */
+	int		jitprefix;	/* transferring entry's prefix count; live only until terminal */
 #endif
 };
 
@@ -434,11 +434,14 @@ extern	Channel*	cnewc(Type*, void (*)(void), int);
 extern	int		compile(Module*, int, Modlink*);
 /* AMD64 terminal helper result, distinct from branch and guard results. */
 enum { JitTransferred = 3 };
+enum { HostJitBlockMax = 16 };
 #ifdef HOSTED_HYBRID_JIT
 typedef struct HostJitExit HostJitExit;
 struct HostJitExit {
 	Inst *pc;       /* next Dis PC for an ordinary block */
 	int transferred; /* terminal owns PC and scheduler state */
+	int snapshot;   /* RET may have reclaimed the source module */
+	uchar ops[HostJitBlockMax]; /* source opcode snapshot for RET */
 };
 extern int hostjitinit(void);
 extern int hostjitcompile(Module*);
@@ -448,6 +451,8 @@ extern void hostjitfree(Module*);
 extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
 extern uintptr __attribute__((ms_abi)) hostjitmframe(Modlink**, void**, WORD*, WORD);
 extern uintptr __attribute__((ms_abi)) hostjitmcall(void**, Modlink**, WORD*, WORD);
+extern uintptr __attribute__((ms_abi)) hostjitret(void);
+extern void hostjitretreport(void);
 #endif
 #endif
 extern	void		cqadd(Progq**, Prog*);

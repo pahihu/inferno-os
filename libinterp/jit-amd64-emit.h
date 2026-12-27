@@ -12,13 +12,14 @@
  * consume three resolved operand addresses (or a signed middle
  * immediate) in RCX/RDX/R8/R9 and bind their helper in R11.
  */
-enum { JitMaxBytes = 512, JitBlockMax = 16 };
+enum { JitMaxBytes = 512, JitBlockMax = HostJitBlockMax };
 enum { JitLinear, JitBranch, JitGuard, JitSingle, JitTail };
 enum { JitGuardFailed = 2 };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096, JitMcall = 8192 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096, JitMcall = 8192, JitReturn = 16384 };
 typedef uintptr (__attribute__((ms_abi)) *JitHelper)(WORD**, WORD**);
 typedef uintptr (__attribute__((ms_abi)) *JitFrameHelper)(Modlink**, void**, WORD*, WORD);
 typedef uintptr (__attribute__((ms_abi)) *JitCallHelper)(void**, Modlink**, WORD*, WORD);
+typedef uintptr (__attribute__((ms_abi)) *JitRetHelper)(void);
 typedef struct JitEmit JitEmit;
 struct JitEmit {
 	uchar w[JitMaxBytes];
@@ -473,6 +474,16 @@ jitmovp(Inst *i, JitEmit *e)
 	return e->n;
 }
 
+/* Transferring terminals debit the exact completed prefix only after
+ * all guards have succeeded. R9 still addresses the live REG. */
+static void
+jitdebitprefix(JitEmit *e)
+{
+	jrawmem(e, J9, offsetof(REG, jitprefix), sizeof(int), J11, 0);
+	jb(e, 0x45); jb(e, 0x29); jb(e, 0x99); /* sub [r9+disp32],r11d */
+	jimm(e, offsetof(REG, IC), 4);
+}
+
 /* MFRAME writes a raw frame pointer, not a managed reference; MCALL
  * reads the frame and module slots. Resolve
  * source/destination slots and the middle index slot before transferring
@@ -513,9 +524,7 @@ jitmoduleop(Inst *i, JitEmit *e)
 		 * change the quantum, block or raise. All guards are behind
 		 * us; a failed guard still uses the normal prefix exit.
 		 * R11 is scratch and R9 still addresses the live REG. */
-		jrawmem(e, J9, offsetof(REG, jitprefix), sizeof(int), J11, 0);
-		jb(e, 0x45); jb(e, 0x29); jb(e, 0x99); /* sub [r9+disp32],r11d */
-		jimm(e, offsetof(REG, IC), 4);
+		jitdebitprefix(e);
 	}
 	if((i->add & ARM) == AXIMM)
 		jitload(e, AIMM, (short)i->reg, sizeof(WORD), J9);
@@ -527,6 +536,24 @@ jitmoduleop(Inst *i, JitEmit *e)
 	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3); /* jmp r11; bound below */
 	e->kind = JitSingle;
 	e->features |= i->op == IMFRAME ? JitMframe : JitMcall;
+	return e->n;
+}
+
+/* Canonical RET has no decoded operands. The root frame's nil
+ * caller is a process exit, not a transfer: leave it to the interpreter
+ * (including its final profile flush). No cleanup until the guard passes. */
+static int
+jitretop(Inst *i, JitEmit *e)
+{
+	if(i->op != IRET || i->add != (SRC(AXXX)|DST(AXXX)|AXNON) ||
+	   !jitload(e, AFP, offsetof(Frame, fp), sizeof(void*), J11))
+		return 0;
+	jreg(e, 0x85, J11, J11);
+	jitguard(e, 5);
+	jitdebitprefix(e);
+	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3); /* jmp r11; bound below */
+	e->kind = JitSingle;
+	e->features |= JitReturn;
 	return e->n;
 }
 
@@ -549,6 +576,9 @@ jitemitbody(Inst *i, JitEmit *e)
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	if(jitmoduleop(i, e))
+		return e->n;
+	memset(e, 0, sizeof(*e));
+	if(jitretop(i, e))
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	sz = dsz = 8;
@@ -653,7 +683,7 @@ jitemit(Inst *i, JitEmit *e)
 
 	if(!jitemitbody(i, e))
 		return 0;
-	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp|JitMframe|JitMcall))){
+	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp|JitMframe|JitMcall|JitReturn))){
 		memset(&pc, 0, sizeof pc);
 		jitfpc(&pc, i);
 		if(e->n+pc.n > sizeof e->w)
@@ -712,6 +742,12 @@ static int
 jitbindmcall(JitEmit *e, JitCallHelper helper, int fuse)
 {
 	return jitbindmodule(e, (uintptr)helper, JitMcall, fuse);
+}
+
+static int
+jitbindret(JitEmit *e, JitRetHelper helper, int fuse)
+{
+	return jitbindmodule(e, (uintptr)helper, JitReturn, fuse);
 }
 
 /*

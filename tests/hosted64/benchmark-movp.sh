@@ -1,6 +1,6 @@
 #!/bin/sh
 # A/B/C/D steady-state helper timing using the real Polyhedra workload.
-# benchmark-mframe.sh and benchmark-mcall.sh select their respective helpers.
+# Other benchmark-* wrappers select their respective helpers.
 set -eu
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -31,17 +31,26 @@ case "$helper" in
         modevar=INFERNO_WIN_JIT_MOVP
         export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-0}
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-0}
-        fixed="MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL";;
+        export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-0}
+        fixed="MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET";;
     MFRAME)
         modevar=INFERNO_WIN_JIT_MFRAME
         export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-0}
-        fixed="MOVP=$INFERNO_WIN_JIT_MOVP MCALL=$INFERNO_WIN_JIT_MCALL";;
+        export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-0}
+        fixed="MOVP=$INFERNO_WIN_JIT_MOVP MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET";;
     MCALL)
         modevar=INFERNO_WIN_JIT_MCALL
         export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
         export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-3}
-        fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME";;
+        export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-0}
+        fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME RET=$INFERNO_WIN_JIT_RET";;
+    RET)
+        modevar=INFERNO_WIN_JIT_RET
+        export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
+        export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-3}
+        export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-3}
+        fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL";;
     *) echo 'unknown helper benchmark' >&2; exit 1;;
 esac
 mkdir -p tmp

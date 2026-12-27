@@ -3,7 +3,7 @@
  * x0 = Dis frame, x1 = module data; x2/x3 are caller-saved scratch.
  * No generated code calls C or modifies the VM registers or pointer maps.
  */
-enum { JitMaxWords = 24, JitBlockMax = 16 };
+enum { JitMaxWords = 24, JitBlockMax = HostJitBlockMax };
 enum { JitLinear, JitBranch, JitGuard, JitSingle };
 enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8 };
 typedef struct JitEmit JitEmit;

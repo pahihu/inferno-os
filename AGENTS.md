@@ -57,6 +57,17 @@
   The transferred exit owns FP/MP/M/PC and IC; dispatch profiles caller
   text and leaves only the ordinary one-instruction loop decrement.
   Never read stale jitprefix after a helper or scheduler handoff.
+  RET uses the same standalone/fused/fused-only modes under
+  INFERNO_WIN_JIT_RET=1/2/3 (default off). Canonical operand-free RET
+  guards the root frame's nil caller before debiting its prefix. Keep
+  root process exit and final profile flush interpreted. Use the shared
+  return routine for freeptrs/unextend and module release: the last
+  reference may free the source text and JIT metadata while in C.
+  Snapshot source opcodes before executing RET, report native evidence
+  in the helper before cleanup, and never dereference the departing
+  module or its entry table on a successful RET exit. Keep the
+  Linux guard-page dispatcher regression and real repeated-last-reference
+  return probe passing.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

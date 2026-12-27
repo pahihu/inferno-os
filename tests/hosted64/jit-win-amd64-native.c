@@ -28,6 +28,7 @@ static usize pagesize;
 static int fails;
 static int helpercalls, bindmovp, bindmframe, bindmcall;
 static int callbudget, callhandoff, entrybudget = 8;
+static int retcalls, retbudget, rethandoff, bindret;
 static int framecalls, callcalls;
 static void **callsrc;
 static Modlink **calldst;
@@ -79,6 +80,20 @@ testmcall(void **src, Modlink **dst, WORD *middle, WORD immediate)
 	return JitTransferred;
 }
 
+/* Simulate a return that replaces the frame/module PC and can
+ * reset the scheduler quantum. No arguments are needed by RET. */
+static uintptr __attribute__((ms_abi))
+testret(void)
+{
+	retcalls++;
+	retbudget = regs.IC;
+	callreturn = faultpc;
+	if(rethandoff)
+		regs.IC = 1;
+	faultpc = calltarget;
+	return JitTransferred;
+}
+
 static void
 check(int ok, char *message)
 {
@@ -109,6 +124,8 @@ runfrom(Inst *inst, int n, int start)
 			check(jitbindmframe(&e, testmframe, bindmframe), "bind MFRAME helper");
 		if(e.features & JitMcall)
 			check(jitbindmcall(&e, testmcall, bindmcall), "bind MCALL helper");
+		if(e.features & JitReturn)
+			check(jitbindret(&e, testret, bindret), "bind RET helper");
 		memset(&next, 0, sizeof next);
 		memset(&reload[k], 0, sizeof reload[k]);
 		if(jitfast(inst+k, &fast, &cache, &next, &reload[k])){
@@ -757,6 +774,60 @@ mcalltests(void)
 	bindmcall = 0;
 }
 
+static void
+rettests(void)
+{
+	Inst i[3], target;
+	JitEmit e;
+	int calls;
+
+	memset(i, 0, sizeof i);
+	calltarget = &target;
+	i[0].op = IRET;
+	i[0].add = SRC(AXXX)|DST(AXXX)|AXNON;
+	((Frame*)frame)->fp = (uchar*)data;
+	check(jitemit(i, &e) && e.kind == JitSingle &&
+	      e.fp == offsetof(Frame, fp)+sizeof(void*), "ret frame header guard");
+	check(run(i, 1) == JitTransferred && faultpc == calltarget &&
+	      callreturn == i+1 && retbudget == 8, "ret standalone transfer");
+	calls = retcalls;
+	((Frame*)frame)->fp = nil;
+	check(run(i, 1) == JitGuardFailed && retcalls == calls &&
+	      regs.IC == 8 && faultpc == i+1, "root ret stays interpreted");
+	i[1] = i[0];
+	i[0].op = IDIVW;
+	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[0].s.ind = 16;
+	i[0].reg = 64;
+	i[0].d.ind = 72;
+	frame[8] = 32;
+	data[2] = 4;
+	bindret = 1;
+	check(run(i, 2) == JitGuardFailed && retcalls == calls &&
+	      regs.IC == 8 && frame[9] == 8 && faultpc == i+2,
+	      "root ret guard preserves completed prefix");
+	((Frame*)frame)->fp = (uchar*)data;
+	check(run(i, 2) == JitTransferred && retcalls == calls+1 &&
+	      frame[9] == 8 && retbudget == 7 && regs.IC == 7 &&
+	      callreturn == i+2 && faultpc == calltarget, "ret fused prefix debit");
+	frame[9] = 99;
+	check(runfrom(i, 2, 1) == JitTransferred && frame[9] == 99 &&
+	      retbudget == 8, "ret independent suffix");
+	entrybudget = 2;
+	rethandoff = 1;
+	check(run(i, 2) == JitTransferred && retbudget == 1 && regs.IC == 1,
+	      "ret exact quantum and scheduler handoff");
+	entrybudget = 8;
+	rethandoff = 0;
+	calls = retcalls;
+	data[2] = 0;
+	frame[9] = 99;
+	check(run(i, 2) == JitGuardFailed && retcalls == calls &&
+	      frame[9] == 99 && regs.IC == 8 && faultpc == i+1,
+	      "ret prefix guard does not charge or reclaim");
+	bindret = 0;
+}
+
 /* Earlier writes must survive a later failed guard, and a suffix must
  * execute independently. Include a branch and SSE2 after a guarded index. */
 static void
@@ -1142,6 +1213,7 @@ main(void)
 	movpfusiontests();
 	mframetests();
 	mcalltests();
+	rettests();
 	fusiontests();
 	cachetests();
 	leatests();

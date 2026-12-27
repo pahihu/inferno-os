@@ -39,6 +39,9 @@ if [ "$platform" = Linux/amd64 ]; then
         tests/hosted64/das-amd64-immediate.c -o "$ROOT/tmp/hosted64-das-amd64"
     "$ROOT/tmp/hosted64-das-amd64"
     printf "%s\n" "HOSTED64-DAS-AMD64 PASS"
+    cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
+        tests/hosted64/jit-ret-lifetime.c -o "$ROOT/tmp/hosted64-jit-ret-lifetime"
+    "$ROOT/tmp/hosted64-jit-ret-lifetime"
 fi
 $cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
     tests/hosted64/jit-emit.c -o "$ROOT/tmp/hosted64-jit-emit$exe"
@@ -273,8 +276,47 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MCALL PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE mcall [1-9][0-9]* 0$'
         printf '%s\n' 'HOSTED64-AMD64-JIT-MCALL-DEFAULT-OFF PASS'
-        # Qualify the application and loader tests below with MCALL enabled.
+        "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-ret-target.dis" tests/hosted64/jit-ret-target.b
+        "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-ret-probe.dis" tests/hosted64/jit-ret-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-ret-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-RET PASS"
+        for mode in 1 2 3; do
+            for mcall in 0 2; do
+                for cache in 0 1; do
+                    out=$(INFERNO_WIN_JIT_RET=$mode INFERNO_WIN_JIT_MCALL=$mcall INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-ret-probe.dis </dev/null 2>&1)
+                    printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitRetTarget native ret helper executed'
+                    printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitRetTarget native ret stack extension'
+                    printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitRetTarget native ret module transfer'
+                    # Multiple last-reference reports from fresh JIT modules
+                    # prove repeated reclamation/reload, not just a local RET.
+                    retired=$(printf '%s\n' "$out" | grep -Fxc 'AMD64 JIT: JitRetTarget native ret last module reference')
+                    test "$retired" -gt 1
+                    printf 'HOSTED64-JIT-RET LAST-REFERENCE %s\n' "$retired"
+                    printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE ret [1-9][0-9]* [1-9][0-9]*$'
+                    printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-RET PASS'
+                    if [ "$mode" = 1 ]; then
+                        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT RET fused 0'
+                    else
+                        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitRetTarget native ret block fused'
+                        printf '%s\n' "$out" | grep -E '^AMD64 JIT RET fused [1-9][0-9]*$'
+                        if [ "$mode" = 3 ]; then
+                            printf '%s\n' "$out" | awk '
+                                /^AMD64 JIT PROFILE ret / { n=$6 }
+                                /^AMD64 JIT RET fused / { f=$5 }
+                                END { exit !(n>0 && n==f) }'
+                            printf '%s\n' 'HOSTED64-AMD64-JIT-RET-FUSED-ONLY PASS'
+                        fi
+                    fi
+                done
+            done
+        done
+        out=$(INFERNO_WIN_JIT_RET= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-ret-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-RET PASS'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE ret [1-9][0-9]* 0$'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-RET-DEFAULT-OFF PASS'
+        # Qualify the application and loader tests with MCALL/RET enabled.
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-2}
+        export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-2}
         out=$("$emu" -r "$ROOT" -c1 /dis/sh.dis -c 'echo HOSTED64-WIN-AMD64-MCALL-STARTUP' </dev/null)
         test "$out" = "HOSTED64-WIN-AMD64-MCALL-STARTUP"
         printf '%s\n' "$out"

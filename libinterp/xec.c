@@ -770,6 +770,19 @@ OP(ret)
 		R.MP = m->MP;
 	}
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Generated RET has no operands. The nil caller guard keeps process
+ * exit in Dis. The only possible return address is in C, so ret() may
+ * safely reclaim its outgoing module and executable arena allocation. */
+uintptr __attribute__((ms_abi))
+hostjitret(void)
+{
+	if(cflag > 1)
+		hostjitretreport();
+	ret();
+	return JitTransferred;
+}
+#endif
 /* load src1, src2, dst
    src1 pathname to the file containing the object code for a module
    src2 address of linkage descriptor table, list of functions used from that module
@@ -1798,26 +1811,28 @@ showprog(Prog *p)
  * counts count dispatches (including trapping instructions). No profiling
  * calls are made from generated code or the host fault handler. */
 static uvlong jitcounts[2][MAXDIS], jitcount, jitlast;
-static uvlong jitblocks, jitmovpfused, jitmframefused, jitmcallfused;
+static uvlong jitblocks, jitmovpfused, jitmframefused, jitmcallfused, jitretfused;
 
 static void
-jitprofile(Inst *pc, int n, int native, int final)
+jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 {
-	int k, op;
+	int k, op = INOP;
 
 	for(k = 0; k < n; k++){
-		op = pc[k].op;
+		op = snapshot != nil ? snapshot[k] : pc[k].op;
 		if(op < MAXDIS)
 			jitcounts[native][op]++;
 	}
 	if(native){
 		jitblocks++;
-		if(n > 1 && pc[n-1].op == IMOVP)
+		if(n > 1 && op == IMOVP)
 			jitmovpfused++;
-		if(n > 1 && pc[n-1].op == IMFRAME)
+		if(n > 1 && op == IMFRAME)
 			jitmframefused++;
-		if(n > 1 && pc[n-1].op == IMCALL)
+		if(n > 1 && op == IMCALL)
 			jitmcallfused++;
+		if(n > 1 && op == IRET)
+			jitretfused++;
 	}
 	jitcount += n;
 	if(jitcount-jitlast < 1000000 && !final)
@@ -1832,6 +1847,7 @@ jitprofile(Inst *pc, int n, int native, int final)
 		jitblocks, jitmovpfused);
 	fprint(2, "AMD64 JIT MFRAME fused %llud\n", jitmframefused);
 	fprint(2, "AMD64 JIT MCALL fused %llud\n", jitmcallfused);
+	fprint(2, "AMD64 JIT RET fused %llud\n", jitretfused);
 	fprint(2, "AMD64 JIT PROFILE end\n");
 }
 #endif
@@ -1845,7 +1861,7 @@ xec(Prog *p)
 #ifdef HOSTED_HYBRID_JIT
 	int native;
 	HostJitExit nativeexit;
-	Inst *startpc, *startbase;
+	uintptr startpc, startbase;
 #endif
 
 	R = p->R;
@@ -1879,18 +1895,20 @@ xec(Prog *p)
 #ifdef HOSTED_HYBRID_JIT
 		/* A terminal may replace R.M, R.FP, R.MP and R.PC. Capture
 		 * the caller text for profiling and fault diagnostics first. */
-		startpc = R.PC;
-		startbase = R.M->prog;
+		startpc = (uintptr)R.PC;
+		startbase = (uintptr)R.M->prog;
 		if(R.M->m->jit != nil &&
 		   (native = hostjitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nativeexit)) > 0){
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 			if(cflag == 3)
-				jitprofile(startpc, native, 1, 0);
+				jitprofile((Inst*)startpc, nativeexit.snapshot ? nativeexit.ops : nil, native, 1, 0);
 #endif
-			prevpc = startpc+native-1;
-			prevbase = startbase;
-			prevop = prevpc->op;
-			/* MCALL debited its completed prefix before the helper,
+			/* For RET the addresses are diagnostic values only: the
+			 * source module may have been destroyed by the transfer. */
+			prevpc = (Inst*)(startpc+(native-1)*sizeof(Inst));
+			prevbase = (Inst*)startbase;
+			prevop = nativeexit.snapshot ? nativeexit.ops[native-1] : prevpc->op;
+			/* A transferring terminal debited its completed prefix before the helper,
 			 * which may have changed R.IC (e.g. domain switch).
 			 * Only the ordinary loop decrement remains. */
 			if(!nativeexit.transferred){
@@ -1918,7 +1936,7 @@ xec(Prog *p)
 		prevop = op;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 		if(cflag == 3)
-			jitprofile(R.PC, 1, 0, op == IEXIT ||
+			jitprofile(R.PC, nil, 1, 0, op == IEXIT ||
 				(op == IRET && ((Frame*)R.FP)->fp == nil));
 #endif
 		dec[R.PC->add]();

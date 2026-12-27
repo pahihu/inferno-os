@@ -54,6 +54,7 @@ struct JitModule {
 	int reported, features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	int fused, partial, shortreported, movpfused, mframefused, mframeextend, mcallfused;
+	int retfused, retextend, retmodule, retlast;
 #endif
 	JitEntry entry[1];
 };
@@ -72,7 +73,7 @@ static int nslots = JitSlots;
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
 static int jitoptimize;
-static int jitmanaged, jitmframes, jitmcalls;
+static int jitmanaged, jitmframes, jitmcalls, jitrets;
 
 static int
 jithelpermode(char *name)
@@ -87,7 +88,8 @@ jitfusedonly(int features)
 {
 	return ((features & JitMovp) && jitmanaged == 3) ||
 		((features & JitMframe) && jitmframes == 3) ||
-		((features & JitMcall) && jitmcalls == 3);
+		((features & JitMcall) && jitmcalls == 3) ||
+		((features & JitReturn) && jitrets == 3);
 }
 #endif
 
@@ -109,6 +111,7 @@ hostjitinit(void)
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
 		jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME");
 		jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL");
+		jitrets = jithelpermode("INFERNO_WIN_JIT_RET");
 	}
 #endif
 #ifdef NT_AMD64
@@ -197,7 +200,8 @@ jitencode(Module *m, int index, JitEmit *e)
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	if((!jitmanaged && m->prog[index].op == IMOVP) ||
 	   (!jitmframes && m->prog[index].op == IMFRAME) ||
-	   (!jitmcalls && m->prog[index].op == IMCALL))
+	   (!jitmcalls && m->prog[index].op == IMCALL) ||
+	   (!jitrets && m->prog[index].op == IRET))
 		return 0;
 #endif
 	if(!jitemit(&m->prog[index], e))
@@ -207,6 +211,8 @@ jitencode(Module *m, int index, JitEmit *e)
 	   !jitbindmovp(e, hostjitmovp))
 		return 0;
 	if((e->features & JitMcall) && !jitbindmcall(e, hostjitmcall, jitmcalls >= 2))
+		return 0;
+	if((e->features & JitReturn) && !jitbindret(e, hostjitret, jitrets >= 2))
 		return 0;
 	if((e->features & JitMframe) &&
 	   !jitbindmframe(e, hostjitmframe, jitmframes >= 2))
@@ -468,6 +474,133 @@ publishfailed:
 #endif
 }
 
+/* Ordinary exits report after returning. RET must report in its helper,
+ * while the departing module, text and executable allocation still live. */
+static void
+jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	, int shortentry, int failed, uchar *oldex
+#endif
+)
+{
+	int features;
+
+	if(cflag > 1 && !j->reported){
+		j->reported = 1;
+		print(HOSTJIT_ARCH " JIT: %s native block executed\n", m->name);
+	}
+	if(cflag > 1){
+		features = b->features;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(shortentry){
+			features = b->shortfeatures;
+			if(!j->shortreported){
+				j->shortreported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native short quantum executed\n", m->name);
+			}
+		}else if(done < b->n){
+			int k;
+			features = 0;
+			for(k = 0; k < done; k++)
+				features |= j->entry[index+k].ownfeatures;
+		}
+		if(!j->retfused && done > 1 && (features & JitReturn)){
+			j->retfused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native ret block fused\n", m->name);
+		}
+		if(!j->mcallfused && done > 1 && (features & JitMcall)){
+			j->mcallfused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native mcall block fused\n", m->name);
+		}
+		if(!j->mframefused && done > 1 && (features & JitMframe)){
+			j->mframefused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native mframe block fused\n", m->name);
+		}
+		if(!j->mframeextend && (features & JitMframe) && oldex != R.EX){
+			j->mframeextend = 1;
+			print(HOSTJIT_ARCH " JIT: %s native mframe stack extension\n", m->name);
+		}
+		if(!j->movpfused && done > 1 && (features & JitMovp)){
+			j->movpfused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native movp block fused\n", m->name);
+		}
+		if(!j->fused && done > 1 &&
+		   (features & (JitArrays|JitIndirect)) == (JitArrays|JitIndirect)){
+			j->fused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native array block fused\n", m->name);
+		}
+		if(!j->partial && failed && done < b->n){
+			j->partial = 1;
+			print(HOSTJIT_ARCH " JIT: %s native partial block fallback\n", m->name);
+		}
+#endif
+		features &= ~j->features;
+		j->features |= features;
+		if(features & JitBranches)
+			print(HOSTJIT_ARCH " JIT: %s native branch executed\n", m->name);
+		if(features & JitShifts)
+			print(HOSTJIT_ARCH " JIT: %s native shift executed\n", m->name);
+		if(features & JitDivides)
+			print(HOSTJIT_ARCH " JIT: %s native division executed\n", m->name);
+		if(features & JitReals)
+			print(HOSTJIT_ARCH " JIT: %s native real executed\n", m->name);
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(features & JitArrays)
+			print(HOSTJIT_ARCH " JIT: %s native array index executed\n", m->name);
+		if(features & JitIndirect)
+			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
+		if(features & JitReturn)
+			print(HOSTJIT_ARCH " JIT: %s native ret helper executed\n", m->name);
+		if(features & JitMcall)
+			print(HOSTJIT_ARCH " JIT: %s native mcall helper executed\n", m->name);
+		if(features & JitMframe)
+			print(HOSTJIT_ARCH " JIT: %s native mframe helper executed\n", m->name);
+		if(features & JitMovp)
+			print(HOSTJIT_ARCH " JIT: %s native movp helper executed\n", m->name);
+		if(features & JitLea)
+			print(HOSTJIT_ARCH " JIT: %s native address calculation executed\n", m->name);
+		if(features & JitIndirectBranch)
+			print(HOSTJIT_ARCH " JIT: %s native indirect branch executed\n", m->name);
+		if(features & JitReuse)
+			print(HOSTJIT_ARCH " JIT: %s native register reuse executed\n", m->name);
+		if(features & JitMemOperands)
+			print(HOSTJIT_ARCH " JIT: %s native memory operands executed\n", m->name);
+		if(features & JitStoreElide)
+			print(HOSTJIT_ARCH " JIT: %s native redundant store removed\n", m->name);
+#endif
+	}
+}
+
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+void
+hostjitretreport(void)
+{
+	Module *m;
+	JitModule *j;
+	Frame *f;
+	int index, done;
+
+	m = R.M->m;
+	j = m->jit;
+	done = R.jitprefix+1;
+	index = R.PC-m->prog-done;
+	jitreport(m, j, &j->entry[index], index, done, 0, 0, R.EX);
+	f = (Frame*)R.FP;
+	if(!j->retextend && f->t == nil){
+		j->retextend = 1;
+		print(HOSTJIT_ARCH " JIT: %s native ret stack extension\n", m->name);
+	}
+	if(!j->retmodule && f->mr != nil){
+		j->retmodule = 1;
+		print(HOSTJIT_ARCH " JIT: %s native ret module transfer\n", m->name);
+	}
+	if(!j->retlast && f->mr != nil && D2H(R.M)->ref == 1 && m->ref == 1){
+		j->retlast = 1;
+		print(HOSTJIT_ARCH " JIT: %s native ret last module reference\n", m->name);
+	}
+}
+#endif
+
 int
 hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 {
@@ -477,14 +610,14 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 	Type *t;
 	JitFn fn;
 	uintptr result;
-	int features, done;
+	int done;
 	uint off, fp, mp;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	int shortentry = 0, failed = 0;
+	int shortentry = 0, failed = 0, retiring, k;
 	uchar *oldex;
 #endif
 
-	exit->transferred = 0;
+	exit->transferred = exit->snapshot = 0;
 	j = m->jit;
 	if(j == nil || index < 0 || index >= m->nprog)
 		return 0;
@@ -528,10 +661,23 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 	oldex = R.EX;
 	/* The exact count is a dispatch property, not a terminal
 	 * property: independently entered suffixes have shorter prefixes.
-	 * Only the successful MCALL path reads it, before any VM call. */
-	if(!shortentry && (b->features & JitMcall))
+	 * Only successful transferring terminals read it, before any VM call. */
+	retiring = !shortentry && (b->features & JitReturn);
+	if(!shortentry && (b->features & (JitMcall|JitReturn)))
 		R.jitprefix = done-1;
+	/* A RET can free all source text and JIT metadata. Snapshot opcodes
+	 * before entry, independently of whether profiling is enabled. */
+	if(retiring)
+		for(k = 0; k < done; k++)
+			exit->ops[k] = m->prog[index+k].op;
 	result = fn(R.FP, R.MP, b->kind == JitSingle && (b->features & JitMovp) ? hostjitmovp : nil, &R);
+	if(result == JitTransferred && retiring){
+		/* Do NOT touch m, j, b or source text after the tail helper.
+		 * They may already be gone, including the native allocation. */
+		exit->transferred = exit->snapshot = 1;
+		exit->pc = R.PC;
+		return done;
+	}
 	if(result == JitGuardFailed){
 		failed = 1;
 		done = R.PC-(m->prog+index)-1;
@@ -558,82 +704,11 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 		return 0;
 	exit->pc = b->kind == JitBranch && result ? b->target : m->prog+index+done;
 #endif
-	if(cflag > 1 && !j->reported){
-		j->reported = 1;
-		print(HOSTJIT_ARCH " JIT: %s native block executed\n", m->name);
-	}
 	if(cflag > 1){
-		features = b->features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-		if(shortentry){
-			features = b->shortfeatures;
-			if(!j->shortreported){
-				j->shortreported = 1;
-				print(HOSTJIT_ARCH " JIT: %s native short quantum executed\n", m->name);
-			}
-		}else if(done < b->n){
-			int k;
-			features = 0;
-			for(k = 0; k < done; k++)
-				features |= j->entry[index+k].ownfeatures;
-		}
-		if(!j->mcallfused && done > 1 && (features & JitMcall)){
-			j->mcallfused = 1;
-			print(HOSTJIT_ARCH " JIT: %s native mcall block fused\n", m->name);
-		}
-		if(!j->mframefused && done > 1 && (features & JitMframe)){
-			j->mframefused = 1;
-			print(HOSTJIT_ARCH " JIT: %s native mframe block fused\n", m->name);
-		}
-		if(!j->mframeextend && (features & JitMframe) && oldex != R.EX){
-			j->mframeextend = 1;
-			print(HOSTJIT_ARCH " JIT: %s native mframe stack extension\n", m->name);
-		}
-		if(!j->movpfused && done > 1 && (features & JitMovp)){
-			j->movpfused = 1;
-			print(HOSTJIT_ARCH " JIT: %s native movp block fused\n", m->name);
-		}
-		if(!j->fused && done > 1 &&
-		   (features & (JitArrays|JitIndirect)) == (JitArrays|JitIndirect)){
-			j->fused = 1;
-			print(HOSTJIT_ARCH " JIT: %s native array block fused\n", m->name);
-		}
-		if(!j->partial && failed && done < b->n){
-			j->partial = 1;
-			print(HOSTJIT_ARCH " JIT: %s native partial block fallback\n", m->name);
-		}
-#endif
-		features &= ~j->features;
-		j->features |= features;
-		if(features & JitBranches)
-			print(HOSTJIT_ARCH " JIT: %s native branch executed\n", m->name);
-		if(features & JitShifts)
-			print(HOSTJIT_ARCH " JIT: %s native shift executed\n", m->name);
-		if(features & JitDivides)
-			print(HOSTJIT_ARCH " JIT: %s native division executed\n", m->name);
-		if(features & JitReals)
-			print(HOSTJIT_ARCH " JIT: %s native real executed\n", m->name);
-#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-		if(features & JitArrays)
-			print(HOSTJIT_ARCH " JIT: %s native array index executed\n", m->name);
-		if(features & JitIndirect)
-			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
-		if(features & JitMcall)
-			print(HOSTJIT_ARCH " JIT: %s native mcall helper executed\n", m->name);
-		if(features & JitMframe)
-			print(HOSTJIT_ARCH " JIT: %s native mframe helper executed\n", m->name);
-		if(features & JitMovp)
-			print(HOSTJIT_ARCH " JIT: %s native movp helper executed\n", m->name);
-		if(features & JitLea)
-			print(HOSTJIT_ARCH " JIT: %s native address calculation executed\n", m->name);
-		if(features & JitIndirectBranch)
-			print(HOSTJIT_ARCH " JIT: %s native indirect branch executed\n", m->name);
-		if(features & JitReuse)
-			print(HOSTJIT_ARCH " JIT: %s native register reuse executed\n", m->name);
-		if(features & JitMemOperands)
-			print(HOSTJIT_ARCH " JIT: %s native memory operands executed\n", m->name);
-		if(features & JitStoreElide)
-			print(HOSTJIT_ARCH " JIT: %s native redundant store removed\n", m->name);
+		jitreport(m, j, b, index, done, shortentry, failed, oldex);
+#else
+		jitreport(m, j, b, index, done);
 #endif
 	}
 	return done;
