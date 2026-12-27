@@ -429,14 +429,22 @@ extern	void*		checktype(void*, Type*, char*, int);
 extern	void		cmovw(void*, void*);
 extern	Channel*	cnewc(Type*, void (*)(void), int);
 extern	int		compile(Module*, int, Modlink*);
+/* AMD64 terminal helper result, distinct from branch and guard results. */
+enum { JitTransferred = 3 };
 #ifdef HOSTED_HYBRID_JIT
+typedef struct HostJitExit HostJitExit;
+struct HostJitExit {
+	Inst *pc;       /* next Dis PC for an ordinary block */
+	int transferred; /* terminal owns PC and scheduler state */
+};
 extern int hostjitinit(void);
 extern int hostjitcompile(Module*);
-extern int hostjitrun(Module*, int, int, Inst**);
+extern int hostjitrun(Module*, int, int, HostJitExit*);
 extern void hostjitfree(Module*);
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
 extern uintptr __attribute__((ms_abi)) hostjitmframe(Modlink**, void**, WORD*, WORD);
+extern uintptr __attribute__((ms_abi)) hostjitmcall(void**, Modlink**, WORD*, WORD);
 #endif
 #endif
 extern	void		cqadd(Progq**, Prog*);

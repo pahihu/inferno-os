@@ -72,7 +72,7 @@ static int nslots = JitSlots;
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
 static int jitoptimize;
-static int jitmanaged, jitmframes;
+static int jitmanaged, jitmframes, jitmcalls;
 
 static int
 jithelpermode(char *name)
@@ -107,6 +107,7 @@ hostjitinit(void)
 		/* Helpers remain experimental pending native Windows tests. */
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
 		jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME");
+		jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL") == 1;
 	}
 #endif
 #ifdef NT_AMD64
@@ -194,7 +195,8 @@ jitencode(Module *m, int index, JitEmit *e)
 	uintptr pc, base, off;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	if((!jitmanaged && m->prog[index].op == IMOVP) ||
-	   (!jitmframes && m->prog[index].op == IMFRAME))
+	   (!jitmframes && m->prog[index].op == IMFRAME) ||
+	   (!jitmcalls && m->prog[index].op == IMCALL))
 		return 0;
 #endif
 	if(!jitemit(&m->prog[index], e))
@@ -202,6 +204,8 @@ jitencode(Module *m, int index, JitEmit *e)
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	if(jitmanaged >= 2 && (e->features & JitMovp) &&
 	   !jitbindmovp(e, hostjitmovp))
+		return 0;
+	if((e->features & JitMcall) && !jitbindmcall(e, hostjitmcall))
 		return 0;
 	if((e->features & JitMframe) &&
 	   !jitbindmframe(e, hostjitmframe, jitmframes >= 2))
@@ -464,7 +468,7 @@ publishfailed:
 }
 
 int
-hostjitrun(Module *m, int index, int budget, Inst **nextpc)
+hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 {
 	JitModule *j;
 	JitEntry *b;
@@ -479,6 +483,7 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 	uchar *oldex;
 #endif
 
+	exit->transferred = 0;
 	j = m->jit;
 	if(j == nil || index < 0 || index >= m->nprog)
 		return 0;
@@ -527,10 +532,15 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 		R.PC = m->prog+index;
 		if(done <= 0)
 			return 0; /* retry first instruction in Dis */
-		*nextpc = m->prog+index+done;
+		exit->pc = m->prog+index+done;
+	}else if(result == JitTransferred && (b->features & JitMcall)){
+		/* MCALL is standalone: do not restore the caller PC or
+		 * recompute a continuation from caller text. */
+		exit->transferred = 1;
+		exit->pc = R.PC;
 	}else{
 		R.PC = m->prog+index;
-		*nextpc = b->kind == JitBranch && result ? b->target : m->prog+index+done;
+		exit->pc = b->kind == JitBranch && result ? b->target : m->prog+index+done;
 	}
 #else
 	if((b->features & JitReals) || b->kind == JitGuard)
@@ -540,7 +550,7 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 		R.PC = m->prog+index;
 	if(b->kind == JitGuard && result == 0)
 		return 0;
-	*nextpc = b->kind == JitBranch && result ? b->target : m->prog+index+done;
+	exit->pc = b->kind == JitBranch && result ? b->target : m->prog+index+done;
 #endif
 	if(cflag > 1 && !j->reported){
 		j->reported = 1;
@@ -598,6 +608,8 @@ hostjitrun(Module *m, int index, int budget, Inst **nextpc)
 			print(HOSTJIT_ARCH " JIT: %s native array index executed\n", m->name);
 		if(features & JitIndirect)
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
+		if(features & JitMcall)
+			print(HOSTJIT_ARCH " JIT: %s native mcall helper executed\n", m->name);
 		if(features & JitMframe)
 			print(HOSTJIT_ARCH " JIT: %s native mframe helper executed\n", m->name);
 		if(features & JitMovp)

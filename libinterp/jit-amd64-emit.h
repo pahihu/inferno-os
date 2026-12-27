@@ -8,16 +8,17 @@
  * Keep both frame/module argument registers live across each leaf instruction.
  * Helper entries tail-jump using R8; standalone entries receive it as
  * the third ABI argument, fused terminals bind it after all prefix
- * instructions. Both inherit the caller's return address and shadow space. MFRAME
- * consumes three resolved operand addresses (or a signed middle
- * immediate) in RCX/RDX/R8/R9 and binds its helper in R11.
+ * instructions. Both inherit the caller's return address and shadow space. MFRAME/MCALL
+ * consume three resolved operand addresses (or a signed middle
+ * immediate) in RCX/RDX/R8/R9 and bind their helper in R11.
  */
 enum { JitMaxBytes = 512, JitBlockMax = 16 };
 enum { JitLinear, JitBranch, JitGuard, JitSingle, JitTail };
 enum { JitGuardFailed = 2 };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096, JitMcall = 8192 };
 typedef uintptr (__attribute__((ms_abi)) *JitHelper)(WORD**, WORD**);
 typedef uintptr (__attribute__((ms_abi)) *JitFrameHelper)(Modlink**, void**, WORD*, WORD);
+typedef uintptr (__attribute__((ms_abi)) *JitCallHelper)(void**, Modlink**, WORD*, WORD);
 typedef struct JitEmit JitEmit;
 struct JitEmit {
 	uchar w[JitMaxBytes];
@@ -472,21 +473,24 @@ jitmovp(Inst *i, JitEmit *e)
 	return e->n;
 }
 
-/* MFRAME writes a raw frame pointer, not a managed reference. Resolve
+/* MFRAME writes a raw frame pointer, not a managed reference; MCALL
+ * reads the frame and module slots. Resolve
  * source/destination slots and the middle index slot before transferring
- * to the interpreter allocation routine. AXIMM is a signed short, as
+ * to the shared interpreter operation. AXIMM is a signed short, as
  * in dec.c; AXNON aliases the destination (read before allocation).
  * The PC checkpoint precedes all guards and is the last use of R9 as
- * an entry argument. No stack or VM state other than R.PC is modified. */
+ * an entry argument. No stack or VM state other than R.PC is modified
+ * in generated code. MCALL remains a standalone exit. */
 static int
-jitmframe(Inst *i, JitEmit *e)
+jitmoduleop(Inst *i, JitEmit *e)
 {
 	Adr a;
 	int mode;
 
-	if(i->op != IMFRAME ||
+	if((i->op != IMFRAME && i->op != IMCALL) ||
+	   (i->op == IMCALL && USRC(i->add) == AIMM) ||
 	   !jitptrslot(e, USRC(i->add), &i->s, Jax, 0) ||
-	   !jitptrslot(e, UDST(i->add), &i->d, J10, 1))
+	   !jitptrslot(e, UDST(i->add), &i->d, J10, i->op == IMFRAME))
 		return 0;
 	switch(i->add & ARM){
 	case AXNON:
@@ -512,7 +516,7 @@ jitmframe(Inst *i, JitEmit *e)
 	jreg(e, 0x89, Jdx, J10);
 	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3); /* jmp r11; bound below */
 	e->kind = JitSingle;
-	e->features |= JitMframe;
+	e->features |= i->op == IMFRAME ? JitMframe : JitMcall;
 	return e->n;
 }
 
@@ -534,7 +538,7 @@ jitemitbody(Inst *i, JitEmit *e)
 	if(jitmovp(i, e))
 		return e->n;
 	memset(e, 0, sizeof(*e));
-	if(jitmframe(i, e))
+	if(jitmoduleop(i, e))
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	sz = dsz = 8;
@@ -639,7 +643,7 @@ jitemit(Inst *i, JitEmit *e)
 
 	if(!jitemitbody(i, e))
 		return 0;
-	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp|JitMframe))){
+	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp|JitMframe|JitMcall))){
 		memset(&pc, 0, sizeof pc);
 		jitfpc(&pc, i);
 		if(e->n+pc.n > sizeof e->w)
@@ -670,14 +674,14 @@ jitbindmovp(JitEmit *e, JitHelper helper)
 	return e->n;
 }
 
-/* All four Microsoft ABI argument registers belong to MFRAME, so
+/* All four Microsoft ABI argument registers belong to MFRAME/MCALL, so
  * bind the helper in R11 even for standalone entries. Tail jumps retain
  * the caller's return address and shadow space, without JIT unwind data. */
 static int
-jitbindmframe(JitEmit *e, JitFrameHelper helper, int fuse)
+jitbindmodule(JitEmit *e, uintptr helper, int feature, int fuse)
 {
-	if(e->kind != JitSingle || !(e->features & JitMframe) ||
-	   e->n < 3 || e->n+10 > sizeof e->w || helper == nil ||
+	if(e->kind != JitSingle || !(e->features & feature) ||
+	   e->n < 3 || e->n+10 > sizeof e->w || helper == 0 ||
 	   memcmp(e->w+e->n-3, "\x41\xff\xe3", 3) != 0)
 		return 0;
 	e->n -= 3;
@@ -686,6 +690,18 @@ jitbindmframe(JitEmit *e, JitFrameHelper helper, int fuse)
 	if(fuse)
 		e->kind = JitTail;
 	return e->n;
+}
+
+static int
+jitbindmframe(JitEmit *e, JitFrameHelper helper, int fuse)
+{
+	return jitbindmodule(e, (uintptr)helper, JitMframe, fuse);
+}
+
+static int
+jitbindmcall(JitEmit *e, JitCallHelper helper)
+{
+	return jitbindmodule(e, (uintptr)helper, JitMcall, 0);
 }
 
 /*

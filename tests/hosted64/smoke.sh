@@ -242,6 +242,27 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MFRAME PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE mframe [1-9][0-9]* 0$'
         printf '%s\n' 'HOSTED64-AMD64-JIT-MFRAME-DEFAULT-OFF PASS'
+        "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-mcall-probe.dis" tests/hosted64/jit-mcall-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-mcall-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-MCALL PASS"
+        for mframe in 0 2; do
+            for cache in 0 1; do
+                out=$(INFERNO_WIN_JIT_MCALL=1 INFERNO_WIN_JIT_MFRAME=$mframe INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-mcall-probe.dis </dev/null 2>&1)
+                printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMcallProbe native mcall helper executed'
+                printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMframeTarget native mcall helper executed'
+                printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE mcall [0-9]+ [1-9][0-9]*$'
+                printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MCALL PASS'
+            done
+        done
+        out=$(INFERNO_WIN_JIT_MCALL= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-mcall-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MCALL PASS'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE mcall [1-9][0-9]* 0$'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-MCALL-DEFAULT-OFF PASS'
+        # Qualify the application and loader tests below with MCALL enabled.
+        export INFERNO_WIN_JIT_MCALL=1
+        out=$("$emu" -r "$ROOT" -c1 /dis/sh.dis -c 'echo HOSTED64-WIN-AMD64-MCALL-STARTUP' </dev/null)
+        test "$out" = "HOSTED64-WIN-AMD64-MCALL-STARTUP"
+        printf '%s\n' "$out"
         # Profiling must count actual native and interpreted dispatches.
         out=$("$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-array-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-ARRAY PASS'

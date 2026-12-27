@@ -874,6 +874,25 @@ OP(mcall)
 	if(f->mr->compiled != R.M->compiled)
 		R.IC = 1;
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* The generated entry has already published the return PC in the caller.
+ * Reuse the full interpreter operation, including builtin calls, frame
+ * linking, reference counts and compiled/interpreted scheduler handoff.
+ * Even a builtin that returns to the caller owns the resulting VM state. */
+uintptr __attribute__((ms_abi))
+hostjitmcall(void **src, Modlink **dst, WORD *middle, WORD immediate)
+{
+	R.s = src;
+	R.d = dst;
+	if(middle == nil){
+		R.t = immediate;
+		R.m = &R.t;
+	}else
+		R.m = middle;
+	mcall();
+	return JitTransferred;
+}
+#endif
 OP(lena)
 {
 	WORD l;
@@ -1822,7 +1841,8 @@ xec(Prog *p)
 	Inst *prevpc = nil, *prevbase = nil;
 #ifdef HOSTED_HYBRID_JIT
 	int native;
-	Inst *nextpc;
+	HostJitExit nativeexit;
+	Inst *startpc, *startbase;
 #endif
 
 	R = p->R;
@@ -1854,18 +1874,26 @@ xec(Prog *p)
 			error(exOp);
 		}
 #ifdef HOSTED_HYBRID_JIT
-		/* Preserve scheduler quanta and Dis exception/debugger PCs. */
+		/* A terminal may replace R.M, R.FP, R.MP and R.PC. Capture
+		 * the caller text for profiling and fault diagnostics first. */
+		startpc = R.PC;
+		startbase = R.M->prog;
 		if(R.M->m->jit != nil &&
-		   (native = hostjitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nextpc)) > 0){
+		   (native = hostjitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nativeexit)) > 0){
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 			if(cflag == 3)
-				jitprofile(R.PC, native, 1, 0);
+				jitprofile(startpc, native, 1, 0);
 #endif
-			prevpc = R.PC+native-1;
-			prevbase = R.M->prog;
+			prevpc = startpc+native-1;
+			prevbase = startbase;
 			prevop = prevpc->op;
-			R.PC = nextpc;
-			R.IC -= native-1;
+			/* Transferring terminals are single instructions. MCALL
+			 * may already have set R.IC=1 for a domain switch; the
+			 * loop decrement must be the only quantum charge. */
+			if(!nativeexit.transferred){
+				R.PC = nativeexit.pc;
+				R.IC -= native-1;
+			}
 			continue;
 		}
 #endif

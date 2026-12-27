@@ -272,8 +272,14 @@ for the raw measurements and tested revision.
   frame allocation (MFRAME) is experimental with the same modes under
   `INFERNO_WIN_JIT_MFRAME=1/2/3` (default off). Its helper resolves the three
   operands and invokes the interpreter's existing frame allocation and stack
-  extension, including pointer-map initialization. Module calls, local frame
-  allocation, array slicing and other complex operations remain interpreted.
+  extension, including pointer-map initialization. Standalone module calls
+  (MCALL) are experimental with `INFERNO_WIN_JIT_MCALL=1` (default off).
+  The helper shares the interpreter module-call implementation, including
+  builtin calls and scheduler handoff. Its distinct transferred exit
+  preserves the callee PC, frame and module state, or the restored caller
+  state after a builtin, and charges exactly one instruction. Local frame
+  allocation, RET, array slicing and other complex operations remain
+  interpreted; MCALL fusion is deferred.
   Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.

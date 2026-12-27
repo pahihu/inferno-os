@@ -23,7 +23,11 @@ static uchar *code;
 static usize pagesize;
 static int fails;
 static int helpercalls, bindmovp, bindmframe;
-static int framecalls;
+static int framecalls, callcalls;
+static void **callsrc;
+static Modlink **calldst;
+static WORD *callmid, callindex;
+static Inst *calltarget, *callreturn;
 static Modlink **framesrc;
 static void **framedst;
 static WORD *framemid, frameindex;
@@ -51,6 +55,20 @@ testmframe(Modlink **src, void **dst, WORD *middle, WORD immediate)
 	frameindex = middle == nil ? immediate : *middle;
 	*dst = *src;
 	return 0;
+}
+
+/* Simulate a transfer through a helper that replaces the public PC. */
+static uintptr __attribute__((ms_abi))
+testmcall(void **src, Modlink **dst, WORD *middle, WORD immediate)
+{
+	callcalls++;
+	callreturn = faultpc;
+	callsrc = src;
+	calldst = dst;
+	callmid = middle;
+	callindex = middle == nil ? immediate : *middle;
+	faultpc = calltarget;
+	return JitTransferred;
 }
 
 static void
@@ -81,6 +99,8 @@ runfrom(Inst *inst, int n, int start)
 			check(jitbindmovp(&e, testmovp), "bind terminal MOVP helper");
 		if(e.features & JitMframe)
 			check(jitbindmframe(&e, testmframe, bindmframe), "bind MFRAME helper");
+		if(e.features & JitMcall)
+			check(jitbindmcall(&e, testmcall), "bind MCALL helper");
 		memset(&next, 0, sizeof next);
 		memset(&reload[k], 0, sizeof reload[k]);
 		if(jitfast(inst+k, &fast, &cache, &next, &reload[k])){
@@ -608,6 +628,59 @@ mframetests(void)
 	bindmframe = 0;
 }
 
+static void
+mcalltests(void)
+{
+	Inst i[2], target;
+	JitEmit e;
+	uintptr slots[2];
+	int calls;
+
+	memset(i, 0, sizeof i);
+	calltarget = &target;
+	i[0].op = IMCALL;
+	i[0].add = SRC(AFP)|DST(AMP)|AXIMM;
+	i[0].s.ind = 64;
+	i[0].d.ind = 16;
+	i[0].reg = (ushort)-3;
+	frame[8] = (uintptr)slots;
+	data[2] = (uintptr)&target;
+	check(jitemit(i, &e) && e.kind == JitSingle, "mcall standalone terminal");
+	check(run(i, 1) == JitTransferred && faultpc == calltarget &&
+	      callsrc == (void**)&frame[8] && calldst == (Modlink**)&data[2] &&
+	      callmid == nil && callindex == -3 && callreturn == i+1,
+	      "mcall signed index, caller checkpoint and transferred PC");
+	i[0].add = SRC(AFP)|DST(AMP)|AXINF;
+	i[0].reg = 72;
+	frame[9] = (uintptr)1<<40;
+	check(run(i, 1) == JitTransferred && callmid == (WORD*)&frame[9] &&
+	      callindex == (WORD)frame[9], "mcall frame index");
+	i[0].add = SRC(AFP)|DST(AMP)|AXINM;
+	i[0].reg = 24;
+	data[3] = 7;
+	check(run(i, 1) == JitTransferred && callmid == (WORD*)&data[3] &&
+	      callindex == 7, "mcall module index");
+	i[0].add = SRC(AFP)|DST(AMP)|AXNON;
+	check(run(i, 1) == JitTransferred && callmid == (WORD*)&data[2],
+	      "mcall implicit middle aliases module slot");
+	i[0].add = SRC(AIND|AFP)|DST(AIND|AMP)|AXIMM;
+	i[0].s.i.f = 64; i[0].s.i.s = 0;
+	i[0].d.i.f = 16; i[0].d.i.s = 8;
+	i[0].reg = 2;
+	data[2] = frame[8] = (uintptr)slots;
+	slots[0] = (uintptr)&target; slots[1] = (uintptr)&target;
+	check(run(i, 1) == JitTransferred && callsrc == (void**)&slots[0] &&
+	      calldst == (Modlink**)&slots[1] && callindex == 2,
+	      "mcall indirect operands");
+	calls = callcalls;
+	frame[8] = (uintptr)H;
+	check(run(i, 1) == JitGuardFailed && callcalls == calls && faultpc == i+1,
+	      "mcall source guard before transfer");
+	frame[8] = (uintptr)slots; data[2] = (uintptr)H;
+	check(run(i, 1) == JitGuardFailed && callcalls == calls && faultpc == i+1,
+	      "mcall destination guard before transfer");
+}
+
 /* Earlier writes must survive a later failed guard, and a suffix must
  * execute independently. Include a branch and SSE2 after a guarded index. */
 static void
@@ -992,6 +1065,7 @@ main(void)
 	movptests();
 	movpfusiontests();
 	mframetests();
+	mcalltests();
 	fusiontests();
 	cachetests();
 	leatests();

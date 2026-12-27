@@ -46,8 +46,14 @@
   modes 1/2/3, default off). Resolve all operand slots and publish R.PC before
   allocation; preserve the exact signed immediate/aliased index semantics.
   Reconstruct R.s/d/m and invoke the shared frame allocator; never infer or
-  allocate a frame as a managed heap reference. A terminal may change SP/TS/EX
-  through extend(), but must not transfer FP/MP/M/PC. MCALL remains interpreted.
+  allocate a frame as a managed heap reference. An MFRAME terminal may change SP/TS/EX
+  through extend(), but must not transfer FP/MP/M/PC. MCALL is opt-in via
+  INFERNO_WIN_JIT_MCALL=1 (standalone only). Use the same slot/checkpoint
+  protocol and shared interpreter call implementation. The transferred
+  exit owns FP/MP/M/PC and IC; dispatch must profile the caller text and
+  charge exactly one instruction without overwriting the new state.
+  Do not fuse MCALL until prefix accounting and scheduler handoff are
+  separately qualified.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must
@@ -69,7 +75,7 @@
   Indirect scalar branches must publish the exact PC before reading any
   pointer slot and terminate their block; guard failure is distinct from
   taken/not-taken. Keep other managed pointer operations and unsupported
-  operations in Dis; module transfers require a separate scheduler/PC
+  operations in Dis; other module transfers require a separate scheduler/PC
   design. Require native execution evidence on Windows and use the Linux
   Microsoft-ABI encoder regression for local verification. Test physical
   toolbar/menu input in both modes after building, in addition to the

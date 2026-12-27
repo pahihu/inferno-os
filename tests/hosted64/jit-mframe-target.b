@@ -14,3 +14,18 @@ descend(mod: JitMframeTarget, n: int, keep: ref Node): int
 		raise "fail: live frame roots";
 	return v + p.n;
 }
+
+# Module data must remain distinct from the caller's data across MCALL.
+total: int;
+
+bump(n: int): int
+{
+	total += n;
+	return total;
+}
+
+fail(n: int)
+{
+	total += n;
+	raise "fail:mcall target";
+}
