@@ -1798,7 +1798,7 @@ showprog(Prog *p)
  * counts count dispatches (including trapping instructions). No profiling
  * calls are made from generated code or the host fault handler. */
 static uvlong jitcounts[2][MAXDIS], jitcount, jitlast;
-static uvlong jitblocks, jitmovpfused, jitmframefused;
+static uvlong jitblocks, jitmovpfused, jitmframefused, jitmcallfused;
 
 static void
 jitprofile(Inst *pc, int n, int native, int final)
@@ -1816,6 +1816,8 @@ jitprofile(Inst *pc, int n, int native, int final)
 			jitmovpfused++;
 		if(n > 1 && pc[n-1].op == IMFRAME)
 			jitmframefused++;
+		if(n > 1 && pc[n-1].op == IMCALL)
+			jitmcallfused++;
 	}
 	jitcount += n;
 	if(jitcount-jitlast < 1000000 && !final)
@@ -1829,6 +1831,7 @@ jitprofile(Inst *pc, int n, int native, int final)
 	fprint(2, "AMD64 JIT BLOCKS total %llud movp-fused %llud\n",
 		jitblocks, jitmovpfused);
 	fprint(2, "AMD64 JIT MFRAME fused %llud\n", jitmframefused);
+	fprint(2, "AMD64 JIT MCALL fused %llud\n", jitmcallfused);
 	fprint(2, "AMD64 JIT PROFILE end\n");
 }
 #endif
@@ -1887,9 +1890,9 @@ xec(Prog *p)
 			prevpc = startpc+native-1;
 			prevbase = startbase;
 			prevop = prevpc->op;
-			/* Transferring terminals are single instructions. MCALL
-			 * may already have set R.IC=1 for a domain switch; the
-			 * loop decrement must be the only quantum charge. */
+			/* MCALL debited its completed prefix before the helper,
+			 * which may have changed R.IC (e.g. domain switch).
+			 * Only the ordinary loop decrement remains. */
 			if(!nativeexit.transferred){
 				R.PC = nativeexit.pc;
 				R.IC -= native-1;

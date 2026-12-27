@@ -272,14 +272,17 @@ for the raw measurements and tested revision.
   frame allocation (MFRAME) is experimental with the same modes under
   `INFERNO_WIN_JIT_MFRAME=1/2/3` (default off). Its helper resolves the three
   operands and invokes the interpreter's existing frame allocation and stack
-  extension, including pointer-map initialization. Standalone module calls
-  (MCALL) are experimental with `INFERNO_WIN_JIT_MCALL=1` (default off).
-  The helper shares the interpreter module-call implementation, including
-  builtin calls and scheduler handoff. Its distinct transferred exit
-  preserves the callee PC, frame and module state, or the restored caller
-  state after a builtin, and charges exactly one instruction. Local frame
-  allocation, RET, array slicing and other complex operations remain
-  interpreted; MCALL fusion is deferred.
+  extension, including pointer-map initialization. Module calls (MCALL)
+  are experimental with the same modes under `INFERNO_WIN_JIT_MCALL=1/2/3`
+  (default off). Its helper shares the interpreter module-call implementation,
+  including builtin calls and scheduler handoff. The distinct transferred
+  exit preserves the callee PC, frame and module state, or restored caller
+  state after a builtin. Fused entries debit their actual completed prefix
+  only after all operand guards succeed, before the helper can change the
+  scheduler quantum. The ordinary VM loop charges the call itself.
+  Independent suffixes use their own prefix length; short quanta and guard
+  fallback do not precharge. Local frame allocation, CALL, RET, array
+  slicing and other complex operations remain interpreted.
   Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.
@@ -288,7 +291,8 @@ for the raw measurements and tested revision.
   Each opcode row contains interpreted dispatches then completed native
   instructions. The separate BLOCKS row counts completed native block
   dispatches and fused MOVP terminals; the MFRAME row counts fused MFRAME
-  terminals. Profiling is not suitable for timing runs.
+  terminals; the MCALL row counts fused MCALL terminals. Profiling is not
+  suitable for timing runs.
   Experimental register reuse is opt-in via `INFERNO_WIN_JIT_CACHE=1`;
   the verified fused backend remains the default. Direct full-width scalar
   and SSE2 chains reuse their preceding result;
@@ -302,7 +306,9 @@ for the raw measurements and tested revision.
   `tests/hosted64/benchmark-movp.sh 5 5`: warmed Polyhedra scans, native
   scalar JIT enabled throughout, measured inside Dis without profiling. Run
   `tests/hosted64/benchmark-mframe.sh 5 5` for the same comparison of MFRAME
-  modes with MOVP fixed (default mode 3).
+  modes with MOVP fixed (default mode 3), and
+  `tests/hosted64/benchmark-mcall.sh 5 5` for MCALL with MOVP and MFRAME
+  fixed (default mode 3 each).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

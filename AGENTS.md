@@ -48,12 +48,15 @@
   Reconstruct R.s/d/m and invoke the shared frame allocator; never infer or
   allocate a frame as a managed heap reference. An MFRAME terminal may change SP/TS/EX
   through extend(), but must not transfer FP/MP/M/PC. MCALL is opt-in via
-  INFERNO_WIN_JIT_MCALL=1 (standalone only). Use the same slot/checkpoint
-  protocol and shared interpreter call implementation. The transferred
-  exit owns FP/MP/M/PC and IC; dispatch must profile the caller text and
-  charge exactly one instruction without overwriting the new state.
-  Do not fuse MCALL until prefix accounting and scheduler handoff are
-  separately qualified.
+  INFERNO_WIN_JIT_MCALL=1/2/3 (standalone/fused/fused-only, default off).
+  Use the same slot/checkpoint protocol and shared interpreter call
+  implementation. R9 addresses REG; the per-dispatch jitprefix is set
+  from the actual suffix length. Debit that count only after all MCALL
+  operand guards succeed and before the helper can block, raise or
+  change IC. No debit on guard failure or compact scalar singleton.
+  The transferred exit owns FP/MP/M/PC and IC; dispatch profiles caller
+  text and leaves only the ordinary one-instruction loop decrement.
+  Never read stale jitprefix after a helper or scheduler handoff.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

@@ -2,7 +2,7 @@
  * Microsoft x64 hybrid encoder.
  * RCX = Dis frame, RDX = module data. RAX, R8, R9, R10 and R11
  * are volatile scratch; no calls, stack use or nonvolatile registers.
- * R9 is the fourth ABI argument, a pointer to R.PC. Linear instructions
+ * R9 is the fourth ABI argument, a pointer to REG. Linear instructions
  * preserve it so each direct SSE2 operation can publish its precise Dis PC
  * before executing. Guarded instructions also preserve R9.
  * Keep both frame/module argument registers live across each leaf instruction.
@@ -201,13 +201,13 @@ jittrue(JitEmit *e)
 
 /* Update R.PC without changing the operand registers or touching the
  * stack. This is emitted in each direct FP instruction, including branches.
- * Entry into any suffix of a block receives the same R.PC pointer.
+ * Entry into any suffix of a block receives the same REG pointer.
  */
 static void
 jitfpc(JitEmit *e, Inst *i)
 {
 	jb(e, 0x49); jb(e, 0xbb); jimm(e, (uintptr)(i+1), 8);
-	jrawmem(e, J9, 0, sizeof(Inst*), J11, 1);
+	jrawmem(e, J9, offsetof(REG, PC), sizeof(Inst*), J11, 1);
 }
 
 static void jmovx(JitEmit*, int, int, int);
@@ -457,7 +457,7 @@ jitptrslot(JitEmit *e, int mode, Adr *a, int reg, int store)
  * entry resolves both slots, publishes the Dis PC and tail-jumps to the
  * ABI-compatible runtime helper. No generated stack frame needs SEH
  * unwind metadata, including if destroy() raises a Dis exception.
- * Preserve R8 (helper) and R9 (PC slot) until the transfer. */
+ * Preserve R8 (helper) and R9 (REG pointer) until the transfer. */
 static int
 jitmovp(Inst *i, JitEmit *e)
 {
@@ -479,8 +479,8 @@ jitmovp(Inst *i, JitEmit *e)
  * to the shared interpreter operation. AXIMM is a signed short, as
  * in dec.c; AXNON aliases the destination (read before allocation).
  * The PC checkpoint precedes all guards and is the last use of R9 as
- * an entry argument. No stack or VM state other than R.PC is modified
- * in generated code. MCALL remains a standalone exit. */
+ * an entry argument except for MCALL's quantum debit. No debit can
+ * occur until all operand guards have succeeded. */
 static int
 jitmoduleop(Inst *i, JitEmit *e)
 {
@@ -498,7 +498,6 @@ jitmoduleop(Inst *i, JitEmit *e)
 		break;
 	case AXIMM:
 		jb(e, 0x45); jb(e, 0x31); jb(e, 0xc0); /* xor r8d,r8d */
-		jitload(e, AIMM, (short)i->reg, sizeof(WORD), J9);
 		break;
 	case AXINF: case AXINM:
 		mode = (i->add & ARM) == AXINF ? AFP : AMP;
@@ -509,7 +508,18 @@ jitmoduleop(Inst *i, JitEmit *e)
 	default:
 		return 0;
 	}
-	if((i->add & ARM) != AXIMM){
+	if(i->op == IMCALL){
+		/* Debit the entry-specific completed prefix before MCALL can
+		 * change the quantum, block or raise. All guards are behind
+		 * us; a failed guard still uses the normal prefix exit.
+		 * R11 is scratch and R9 still addresses the live REG. */
+		jrawmem(e, J9, offsetof(REG, jitprefix), sizeof(int), J11, 0);
+		jb(e, 0x45); jb(e, 0x29); jb(e, 0x99); /* sub [r9+disp32],r11d */
+		jimm(e, offsetof(REG, IC), 4);
+	}
+	if((i->add & ARM) == AXIMM)
+		jitload(e, AIMM, (short)i->reg, sizeof(WORD), J9);
+	else{
 		jb(e, 0x45); jb(e, 0x31); jb(e, 0xc9); /* xor r9d,r9d */
 	}
 	jreg(e, 0x89, Jcx, Jax);
@@ -699,9 +709,9 @@ jitbindmframe(JitEmit *e, JitFrameHelper helper, int fuse)
 }
 
 static int
-jitbindmcall(JitEmit *e, JitCallHelper helper)
+jitbindmcall(JitEmit *e, JitCallHelper helper, int fuse)
 {
-	return jitbindmodule(e, (uintptr)helper, JitMcall, 0);
+	return jitbindmodule(e, (uintptr)helper, JitMcall, fuse);
 }
 
 /*

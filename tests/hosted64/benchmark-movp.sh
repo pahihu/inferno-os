@@ -1,6 +1,6 @@
 #!/bin/sh
 # A/B/C/D steady-state helper timing using the real Polyhedra workload.
-# benchmark-mframe.sh selects MFRAME while this entry defaults to MOVP.
+# benchmark-mframe.sh and benchmark-mcall.sh select their respective helpers.
 set -eu
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -14,7 +14,7 @@ MINGW*_NT-*/x86_64|MSYS_NT-*/x86_64)
     platform=Nt/amd64; exe=.exe
     ROOT=$(cygpath -m "$ROOT")
     export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*';;
-*) echo 'MOVP benchmark requires the AMD64 hybrid backend' >&2; exit 1;;
+*) echo 'Helper benchmark requires the AMD64 hybrid backend' >&2; exit 1;;
 esac
 reps=${1:-5}
 batches=${2:-5}
@@ -30,11 +30,18 @@ case "$helper" in
     MOVP)
         modevar=INFERNO_WIN_JIT_MOVP
         export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-0}
-        fixed="MFRAME=$INFERNO_WIN_JIT_MFRAME";;
+        export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-0}
+        fixed="MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL";;
     MFRAME)
         modevar=INFERNO_WIN_JIT_MFRAME
         export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
-        fixed="MOVP=$INFERNO_WIN_JIT_MOVP";;
+        export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-0}
+        fixed="MOVP=$INFERNO_WIN_JIT_MOVP MCALL=$INFERNO_WIN_JIT_MCALL";;
+    MCALL)
+        modevar=INFERNO_WIN_JIT_MCALL
+        export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
+        export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-3}
+        fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME";;
     *) echo 'unknown helper benchmark' >&2; exit 1;;
 esac
 mkdir -p tmp

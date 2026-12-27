@@ -9,6 +9,9 @@
 #endif
 #include "lib9.h"
 #include "isa.h"
+#ifndef AMD64_HYBRID_TEST
+#define AMD64_HYBRID_TEST 1 /* use the production AMD64 dispatch register layout */
+#endif
 #include "interp.h"
 #include "jit-amd64-emit.h"
 
@@ -16,13 +19,15 @@
 #include "jit-winmem.h"
 #endif
 
-typedef uintptr (__attribute__((ms_abi)) *Fn)(uchar*, uchar*, JitHelper, Inst**);
-static Inst *faultpc;
+typedef uintptr (__attribute__((ms_abi)) *Fn)(uchar*, uchar*, JitHelper, REG*);
+static REG regs;
+#define faultpc (regs.PC)
 static uintptr frame[32], data[32];
 static uchar *code;
 static usize pagesize;
 static int fails;
-static int helpercalls, bindmovp, bindmframe;
+static int helpercalls, bindmovp, bindmframe, bindmcall;
+static int callbudget, callhandoff, entrybudget = 8;
 static int framecalls, callcalls;
 static void **callsrc;
 static Modlink **calldst;
@@ -62,6 +67,9 @@ static uintptr __attribute__((ms_abi))
 testmcall(void **src, Modlink **dst, WORD *middle, WORD immediate)
 {
 	callcalls++;
+	callbudget = regs.IC;
+	if(callhandoff)
+		regs.IC = 1; /* simulate a builtin/domain switch */
 	callreturn = faultpc;
 	callsrc = src;
 	calldst = dst;
@@ -100,7 +108,7 @@ runfrom(Inst *inst, int n, int start)
 		if(e.features & JitMframe)
 			check(jitbindmframe(&e, testmframe, bindmframe), "bind MFRAME helper");
 		if(e.features & JitMcall)
-			check(jitbindmcall(&e, testmcall), "bind MCALL helper");
+			check(jitbindmcall(&e, testmcall, bindmcall), "bind MCALL helper");
 		memset(&next, 0, sizeof next);
 		memset(&reload[k], 0, sizeof reload[k]);
 		if(jitfast(inst+k, &fast, &cache, &next, &reload[k])){
@@ -149,7 +157,10 @@ runfrom(Inst *inst, int n, int start)
 	}
 #endif
 	{
-		uintptr r = ((Fn)(code+off[start]))((uchar*)frame, (uchar*)data, testmovp, &faultpc);
+		uintptr r;
+		regs.IC = entrybudget;
+		regs.jitprefix = n-start-1;
+		r = ((Fn)(code+off[start]))((uchar*)frame, (uchar*)data, testmovp, &regs);
 #ifdef _WIN64
 		check(winjitdecommit(code, pagesize), "decommit");
 #endif
@@ -631,7 +642,7 @@ mframetests(void)
 static void
 mcalltests(void)
 {
-	Inst i[2], target;
+	Inst i[3], target;
 	JitEmit e;
 	uintptr slots[2];
 	int calls;
@@ -648,7 +659,7 @@ mcalltests(void)
 	check(jitemit(i, &e) && e.kind == JitSingle, "mcall standalone terminal");
 	check(run(i, 1) == JitTransferred && faultpc == calltarget &&
 	      callsrc == (void**)&frame[8] && calldst == (Modlink**)&data[2] &&
-	      callmid == nil && callindex == -3 && callreturn == i+1,
+	      callmid == nil && callindex == -3 && callreturn == i+1 && callbudget == 8,
 	      "mcall signed index, caller checkpoint and transferred PC");
 	i[0].add = SRC(AFP)|DST(AMP)|AXINF;
 	i[0].reg = 72;
@@ -679,6 +690,71 @@ mcalltests(void)
 	frame[8] = (uintptr)slots; data[2] = (uintptr)H;
 	check(run(i, 1) == JitGuardFailed && callcalls == calls && faultpc == i+1,
 	      "mcall destination guard before transfer");
+
+	/* Fuse a guarded scalar prefix with MCALL; independently entered
+	 * suffixes must charge only their own completed instructions. */
+	i[1] = i[0];
+	i[0].op = IDIVW;
+	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[0].s.ind = 24;
+	i[0].d.ind = 80;
+	i[0].reg = 72;
+	frame[8] = data[2] = (uintptr)slots;
+	frame[9] = 32;
+	data[3] = 4;
+	bindmcall = 1;
+	calls = callcalls;
+	check(run(i, 2) == JitTransferred && frame[10] == 8 &&
+	      callcalls == calls+1 && callbudget == 7 && regs.IC == 7 &&
+	      callreturn == i+2 && faultpc == calltarget,
+	      "mcall fused prefix charged before transfer");
+	frame[10] = 99;
+	check(runfrom(i, 2, 1) == JitTransferred && frame[10] == 99 &&
+	      callcalls == calls+2 && callbudget == 8 && regs.IC == 8,
+	      "mcall independent suffix does not charge prefix");
+	callhandoff = 1;
+	check(run(i, 2) == JitTransferred && callbudget == 7 && regs.IC == 1,
+	      "mcall preserves scheduler handoff");
+	callhandoff = 0;
+	entrybudget = 2;
+	check(run(i, 2) == JitTransferred && callbudget == 1 && regs.IC == 1,
+	      "mcall fits exact remaining quantum");
+	entrybudget = 8;
+	calls = callcalls;
+	data[3] = 0;
+	frame[10] = 99;
+	check(run(i, 2) == JitGuardFailed && callcalls == calls &&
+	      regs.IC == 8 && frame[10] == 99 && faultpc == i+1,
+	      "mcall prefix guard does not precharge");
+	data[3] = 8;
+	frame[8] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && callcalls == calls &&
+	      regs.IC == 8 && frame[10] == 4 && faultpc == i+2,
+	      "mcall terminal guard does not precharge completed prefix");
+	frame[8] = (uintptr)slots;
+	data[2] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && callcalls == calls &&
+	      regs.IC == 8 && frame[10] == 4 && faultpc == i+2,
+	      "mcall destination guard does not precharge");
+	/* Enter a cached suffix before a terminal, with an independently
+	 * computed prefix count. The first store must not be replayed. */
+	data[2] = frame[8] = (uintptr)slots;
+	i[2] = i[1];
+	i[0].op = IMOVW;
+	i[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[0].s.imm = 5;
+	i[0].d.ind = 80;
+	i[1].op = IADDW;
+	i[1].add = SRC(AIMM)|DST(AFP)|AXINF;
+	i[1].s.imm = 2;
+	i[1].reg = 80;
+	i[1].d.ind = 88;
+	check(run(i, 3) == JitTransferred && frame[10] == 5 &&
+	      frame[11] == 7 && callbudget == 6, "mcall cached prefix");
+	frame[10] = 19;
+	check(runfrom(i, 3, 1) == JitTransferred && frame[10] == 19 &&
+	      frame[11] == 21 && callbudget == 7, "mcall cached suffix debit");
+	bindmcall = 0;
 }
 
 /* Earlier writes must survive a later failed guard, and a suffix must

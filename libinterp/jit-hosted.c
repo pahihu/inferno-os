@@ -21,7 +21,7 @@
 typedef uchar JitUnit;
 #define JitRet 0xc3
 static const JitUnit jitpad[] = {0xf3, 0x0f, 0x1e, 0xfa}; /* ENDBR64 */
-typedef uintptr (__attribute__((ms_abi)) *JitFn)(uchar*, uchar*, JitHelper, Inst**);
+typedef uintptr (__attribute__((ms_abi)) *JitFn)(uchar*, uchar*, JitHelper, REG*);
 #else
 #include "jit-arm64-emit.h"
 typedef uint JitUnit;
@@ -53,7 +53,7 @@ struct JitModule {
 	int slot, slots;
 	int reported, features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	int fused, partial, shortreported, movpfused, mframefused, mframeextend;
+	int fused, partial, shortreported, movpfused, mframefused, mframeextend, mcallfused;
 #endif
 	JitEntry entry[1];
 };
@@ -86,7 +86,8 @@ static int
 jitfusedonly(int features)
 {
 	return ((features & JitMovp) && jitmanaged == 3) ||
-		((features & JitMframe) && jitmframes == 3);
+		((features & JitMframe) && jitmframes == 3) ||
+		((features & JitMcall) && jitmcalls == 3);
 }
 #endif
 
@@ -107,7 +108,7 @@ hostjitinit(void)
 		/* Helpers remain experimental pending native Windows tests. */
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
 		jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME");
-		jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL") == 1;
+		jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL");
 	}
 #endif
 #ifdef NT_AMD64
@@ -205,7 +206,7 @@ jitencode(Module *m, int index, JitEmit *e)
 	if(jitmanaged >= 2 && (e->features & JitMovp) &&
 	   !jitbindmovp(e, hostjitmovp))
 		return 0;
-	if((e->features & JitMcall) && !jitbindmcall(e, hostjitmcall))
+	if((e->features & JitMcall) && !jitbindmcall(e, hostjitmcall, jitmcalls >= 2))
 		return 0;
 	if((e->features & JitMframe) &&
 	   !jitbindmframe(e, hostjitmframe, jitmframes >= 2))
@@ -525,7 +526,12 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 	/* R9 remains live, and each guarded or FP operation publishes its
 	 * precise post-instruction PC. 2 is reserved for a failed guard. */
 	oldex = R.EX;
-	result = fn(R.FP, R.MP, b->kind == JitSingle && (b->features & JitMovp) ? hostjitmovp : nil, &R.PC);
+	/* The exact count is a dispatch property, not a terminal
+	 * property: independently entered suffixes have shorter prefixes.
+	 * Only the successful MCALL path reads it, before any VM call. */
+	if(!shortentry && (b->features & JitMcall))
+		R.jitprefix = done-1;
+	result = fn(R.FP, R.MP, b->kind == JitSingle && (b->features & JitMovp) ? hostjitmovp : nil, &R);
 	if(result == JitGuardFailed){
 		failed = 1;
 		done = R.PC-(m->prog+index)-1;
@@ -534,8 +540,8 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 			return 0; /* retry first instruction in Dis */
 		exit->pc = m->prog+index+done;
 	}else if(result == JitTransferred && (b->features & JitMcall)){
-		/* MCALL is standalone: do not restore the caller PC or
-		 * recompute a continuation from caller text. */
+		/* The terminal charged its completed prefix before the
+		 * helper. Do not restore caller PC or charge it again. */
 		exit->transferred = 1;
 		exit->pc = R.PC;
 	}else{
@@ -570,6 +576,10 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 			features = 0;
 			for(k = 0; k < done; k++)
 				features |= j->entry[index+k].ownfeatures;
+		}
+		if(!j->mcallfused && done > 1 && (features & JitMcall)){
+			j->mcallfused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native mcall block fused\n", m->name);
 		}
 		if(!j->mframefused && done > 1 && (features & JitMframe)){
 			j->mframefused = 1;

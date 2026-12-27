@@ -246,6 +246,9 @@ struct REG
 	WORD		t;		/* Middle temporary */
 	WORD		st;		/* Source temporary */
 	WORD		dt;		/* Destination temporary */
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	int		jitprefix;	/* MCALL entry's prefix count; live only until terminal */
+#endif
 };
 
 struct Progs
