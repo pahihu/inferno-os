@@ -263,8 +263,8 @@ main(int argc, char *argv[])
 	/* set default root now, so either $EMU or -r can override it later */
 	if((p = getenv("INFERNO")) != nil || (p = getenv("ROOT")) != nil)
 		strecpy(rootdir, rootdir+sizeof(rootdir), p);
-#ifdef MACOSX_ARM64
-	cflag = 1;  /* qualified default; environment and command line may override */
+#if defined(MACOSX_ARM64) || defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	cflag = 1;  /* automatic hybrid JIT; EMU and command line may override */
 #endif
 	opt = getenv("EMU");
 	if(opt != nil && *opt != '\0') {

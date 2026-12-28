@@ -247,9 +247,13 @@ for the raw measurements and tested revision.
 * Linux ARM64 uses the shared hybrid JIT with explicit `-c1`; startup
   has been confirmed on Raspberry Pi 5 (Debian Trixie). Native release
   benchmark and GUI qualification are pending.
-* Windows x64: opt-in native AMD64 hybrid JIT with `-c1`; `-c0`
-  (default) remains interpreted until final GUI qualification. With `-c1`,
-  unset tuning switches select the native-Windows benchmark winner, LinkFast:
+* Windows x64: the native AMD64 hybrid JIT is selected automatically
+  in this startup-default candidate. Use `-c0` for interpretation or
+  `-c1` to explicitly request JIT; `EMU=-c0` also overrides automatic
+  selection, and a command-line `-c` takes precedence. If the executable
+  arena cannot be reserved, automatic selection warns and falls back;
+  an explicit positive `-c` request instead fails with a diagnostic.
+  With JIT enabled, unset tuning switches select the native-Windows benchmark winner, LinkFast:
   CACHE, FRAMEINLINE, MFRAMEINLINE, DIRECT, LINK, RETLINK, MULTILINK,
   TRANSFERLINK and LINKFAST = 1; MOVP, FRAME, MFRAME, CALL, MCALL, RET = 3;
   CHAIN = 0 (each name has the `INFERNO_WIN_JIT_` prefix). Explicit
@@ -454,7 +458,18 @@ for the raw measurements and tested revision.
   and 1750/1859 (Polyhedra). All 360 samples passed checksums. LinkFast
   had the best equal-weight geometric mean speedup (3.43x); fused3 was
   faster on Polyhedra (1547 ms). Final native Windows smoke and interactive
-  GUI qualification are still required before changing the startup mode.
+  GUI qualification are still required before accepting the startup-default
+  candidate. In a native Windows desktop graphical build, run
+  `sh tests/hosted64/win-qualify.sh` (it clears tuning overrides and tests
+  visible window startup, direct pointer delivery and window-manager
+  pointer delivery in explicit interpreter, explicit JIT and implicit
+  startup modes). The expected marker is `HOSTED64-WIN-GUI-MODES PASS`.
+  Also launch `Nt/amd64/bin/emu-win.exe -r "$(cygpath -m "$PWD")" /dis/wm/wm.dis wm/logon -u inferno`
+  from Git Bash with MSYS path conversion disabled
+  (`MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'`).
+  Manually check the toolbar, Shell, Manual, Files, Polyhedra, menu
+  interaction and exit; repeat with `-c0` if a problem occurs.
+  No native GUI result is implied by implementing automatic selection.
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

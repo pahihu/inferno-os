@@ -155,9 +155,45 @@ if [ -n "$jitarch" ]; then
             exit 1
         fi
         printf '%s\n' 'HOSTED64-AMD64-JIT-CACHE-OPT-OUT PASS'
-        out=$("$emu" -v -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null)
-        printf '%s\n' "$out" | grep -E ' main .* interp$'
-        printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+        # Test startup selection with the real production configuration,
+        # including EMU and the higher-priority explicit command line.
+        (
+            clearwinjit
+            out=$("$emu" -v -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null)
+            printf '%s\n' "$out" | grep -E ' main .* compile$'
+            printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+            out=$(EMU=-c0 "$emu" -v -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null)
+            printf '%s\n' "$out" | grep -E ' main .* interp$'
+            printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+            out=$(EMU=-c1 "$emu" -v -c0 -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null)
+            printf '%s\n' "$out" | grep -E ' main .* interp$'
+            printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+            out=$(EMU=-c0 "$emu" -v -c1 -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null)
+            printf '%s\n' "$out" | grep -E ' main .* compile$'
+            printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+            out=$("$emu" -r "$ROOT" /dis/sh.dis -c 'echo HOSTED64-WIN-AMD64-DEFAULT-STARTUP' </dev/null)
+            test "$out" = "HOSTED64-WIN-AMD64-DEFAULT-STARTUP"
+            printf '%s\n' "$out"
+            printf '%s\n' 'HOSTED64-AMD64-DEFAULT-JIT PASS'
+            if [ "$platform" = Linux/amd64 ]; then
+                # Deny only the POSIX verification backend's executable
+                # arena reservation, not ordinary VM allocations.
+                cc -std=gnu11 -shared -fPIC tests/hosted64/jit-arena-failure.c -o "$ROOT/tmp/hosted64-jit-arena-failure.so"
+                lib="$ROOT/tmp/hosted64-jit-arena-failure.so"
+                out=$(LD_PRELOAD="$lib" "$emu" -v -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null 2>&1)
+                printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: executable arena unavailable; using interpreter'
+                printf '%s\n' "$out" | grep -E ' main .* interp$'
+                printf '%s\n' "$out" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
+                if out=$(LD_PRELOAD="$lib" "$emu" -c1 -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null 2>&1); then
+                    echo 'explicit JIT unexpectedly succeeded with arena unavailable' >&2
+                    exit 1
+                fi
+                printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: executable arena unavailable; run with -c0'
+                out=$(LD_PRELOAD="$lib" "$emu" -c0 -r "$ROOT" -d /tmp/hosted64-jit-probe.dis </dev/null 2>&1)
+                test "$out" = "HOSTED64-ARM64-JIT PASS"
+                printf '%s\n' 'HOSTED64-AMD64-JIT-ARENA-FALLBACK PASS'
+            fi
+        )
         out=$("$emu" -r "$ROOT" -c1 /dis/sh.dis -c 'echo HOSTED64-WIN-AMD64-STARTUP' </dev/null)
         test "$out" = "HOSTED64-WIN-AMD64-STARTUP"
         printf '%s\n' 'HOSTED64-WIN-AMD64-STARTUP PASS'
@@ -698,6 +734,8 @@ if [ -n "$jitarch" ]; then
         for probe in movp frame mframe call mcall ret direct link ret-link transferlink array address; do
             ref=$("$emu" -r "$ROOT" -c0 -d "/tmp/hosted64-jit-$probe-probe.dis" </dev/null)
             out=$("$emu" -r "$ROOT" -c1 -d "/tmp/hosted64-jit-$probe-probe.dis" </dev/null)
+            test "$out" = "$ref"
+            out=$("$emu" -r "$ROOT" -d "/tmp/hosted64-jit-$probe-probe.dis" </dev/null)
             test "$out" = "$ref"
             printf '%s\n' "$out" | grep -E '^HOSTED64-JIT-.* PASS$'
         done

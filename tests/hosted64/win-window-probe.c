@@ -41,6 +41,7 @@ main(int argc, char **argv)
     char cmd[4096], marker[4096], ready[4096];
     int i, n, pointer, wm, x = 32, y = 40, result = 1;
     const char *mode = getenv("INFERNO_WIN_JIT");
+    const char *copt;
 
     if(argc != 3 && (argc != 4 || (strcmp(argv[3], "--pointer") != 0 && strcmp(argv[3], "--wm-pointer") != 0))){
         fprintf(stderr, "usage: win-window-probe EMU-WIN.EXE ROOT [--pointer|--wm-pointer]\n");
@@ -48,8 +49,20 @@ main(int argc, char **argv)
     }
     pointer = argc == 4;
     wm = pointer && strcmp(argv[3], "--wm-pointer") == 0;
+    if(!mode || strcmp(mode, "default") == 0)
+        copt = "";
+    else if(strcmp(mode, "0") == 0)
+        copt = "-c0";
+    else if(strcmp(mode, "1") == 0)
+        copt = "-c1";
+    else{
+        fprintf(stderr, "INFERNO_WIN_JIT must be 0, 1 or default\n");
+        return 2;
+    }
+    printf("HOSTED64-WIN-WINDOW mode %s\n", *copt ? copt : "default");
+    fflush(stdout);
     n = snprintf(cmd, sizeof(cmd),
-        "\"%s\" -c%d -r \"%s\" %s", argv[1], mode && strcmp(mode, "1") == 0 ? 1 : 0, argv[2],
+        "\"%s\" %s -r \"%s\" %s", argv[1], copt, argv[2],
         wm ? "/dis/wm/wm.dis /tmp/hosted64-win-wm-pointer-probe.dis" :
         pointer ? "-d /tmp/hosted64-win-pointer-probe.dis" :
                   "/dis/wm/wm.dis wm/logon -u inferno");

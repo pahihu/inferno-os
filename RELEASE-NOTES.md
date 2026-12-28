@@ -13,6 +13,10 @@ string is retained; HOSTED64-VERSION identifies this distribution.
   (modules explicitly requiring native compilation are an exception).
 - Dedicated MAP_JIT executable arena; ordinary heap remains non-executable.
 - Linux AMD64 hosted runtime retains its previous default.
+- Windows AMD64 startup-default candidate selects the tuned LinkFast hybrid
+  JIT automatically; `-c0` and `EMU=-c0` select interpretation. Native
+  performance measurements passed on AMD Family 25 Model 80; the candidate
+  still requires Windows smoke and desktop qualification before release.
 - Linux ARM64 selects the shared hybrid JIT with explicit `-c1`, using
   a page-aligned W^X executable arena; interpretation remains the default.
   Startup was confirmed on Raspberry Pi 5 (Debian Trixie); native release

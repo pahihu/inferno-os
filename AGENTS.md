@@ -30,13 +30,16 @@
   including debugger, memory profiler, allocator tags and Tk event tokens.
 - Preserve the original 32-bit memory-device record format; use memstate64,
   memsum64, memevent64, and memprof64 for full-width host addresses.
-- Windows x64 uses the hybrid AMD64 JIT, opt-in with -c1.
+- Windows x64 selects the hybrid AMD64 JIT at startup in the candidate.
+  Preserve -c0 and EMU overrides, command-line precedence, automatic
+  arena-failure fallback and explicit positive -c failure.
   The native Windows benchmark selected LinkFast defaults: CACHE,
   FRAMEINLINE, MFRAMEINLINE, DIRECT, LINK, RETLINK, MULTILINK,
   TRANSFERLINK, LINKFAST=1; MOVP, FRAME, MFRAME, CALL, MCALL, RET=3;
   CHAIN=0. Individual explicit zero/mode overrides remain supported;
   absence restores the default. AMD64_HYBRID_TEST uses the same configuration.
-  Keep startup interpreted until native Windows smoke and GUI qualification.
+  Do not declare the startup candidate qualified until native Windows
+  smoke and GUI qualification pass. Other hosted targets are unchanged.
   The native
   Microsoft ABI leaf blocks must not call C, touch the host stack or use
   nonvolatile registers. Standalone MOVP helper entries may tail-jump to
@@ -182,6 +185,7 @@
   design. Require native execution evidence on Windows and use the Linux
   Microsoft-ABI encoder regression for local verification. Test physical
   toolbar/menu input in both modes after building, in addition to the
-  automated --wm-pointer regression (INFERNO_WIN_JIT=1 for native blocks).
+  automated win-qualify.sh regression in explicit -c0/-c1 and implicit
+  startup modes. INFERNO_WIN_JIT=0 or 1 selects an explicit test mode.
   Git Bash/MSYS rewrites Inferno absolute path arguments unless path
   conversion is disabled; do not treat that as a GUI runtime failure.

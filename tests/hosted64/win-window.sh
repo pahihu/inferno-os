@@ -1,12 +1,14 @@
 #!/bin/sh
 # Run in a graphical Nt/amd64 staged build, from a Windows desktop.
-# INFERNO_WIN_JIT=1 selects -c1 instead of the default -c0.
+# No switch (or INFERNO_WIN_JIT=default) exercises actual startup selection.
+# INFERNO_WIN_JIT=0 or 1 explicitly selects interpreter or JIT.
 set -eu
 cd "$(dirname "$0")/../.."
 case "$(uname -s)/$(uname -m)" in
 MINGW*_NT-*/x86_64|MSYS_NT-*/x86_64) ;;
 *) echo "requires native Windows x64 with Git Bash/MSYS" >&2; exit 1;;
 esac
+unset EMU
 root=$(cygpath -m "$PWD")
 emu="$root/Nt/amd64/bin/emu-win.exe"
 test -f "$emu"
