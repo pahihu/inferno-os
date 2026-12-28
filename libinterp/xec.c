@@ -1845,6 +1845,7 @@ static void
 jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 {
 	int k, op = INOP;
+	const HostJitChainStats *chain;
 
 	for(k = 0; k < n; k++){
 		op = snapshot != nil ? snapshot[k] : pc[k].op;
@@ -1882,6 +1883,10 @@ jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 	fprint(2, "AMD64 JIT CALL fused %llud\n", jitcallfused);
 	fprint(2, "AMD64 JIT MCALL fused %llud\n", jitmcallfused);
 	fprint(2, "AMD64 JIT RET fused %llud\n", jitretfused);
+	chain = hostjitchainstats();
+	fprint(2, "AMD64 JIT CHAIN runs %llud links %llud frame %llud mframe %llud call %llud mcall %llud ret %llud\n",
+		chain->runs, chain->links, chain->frame, chain->mframe,
+		chain->call, chain->mcall, chain->ret);
 	fprint(2, "AMD64 JIT PROFILE end\n");
 }
 #endif
@@ -1896,6 +1901,9 @@ xec(Prog *p)
 	int native;
 	HostJitExit nativeexit;
 	uintptr startpc, startbase;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	HostJitChainExit chainexit;
+#endif
 #endif
 
 	R = p->R;
@@ -1931,6 +1939,27 @@ xec(Prog *p)
 		 * the caller text for profiling and fault diagnostics first. */
 		startpc = (uintptr)R.PC;
 		startbase = (uintptr)R.M->prog;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(hostjitchainmode && R.M->m->jit != nil){
+			if(hostjitchain(R.M->m, (int)(offset / sizeof(Inst)), &chainexit,
+			    cflag == 3 ? jitprofile : nil) > 0){
+				prevpc = (Inst*)chainexit.pc;
+				prevbase = (Inst*)chainexit.base;
+				prevop = chainexit.op;
+				if(!chainexit.dis || R.IC <= 1)
+					continue;
+				/* The chain already validated this fallback PC
+				 * and attempted its native entry, or returned
+				 * its precise failed guard. Charge the last
+				 * completed native instruction here and decode
+				 * directly, with diagnostics from the live VM. */
+				R.IC--;
+				pc = (uintptr)R.PC;
+				base = (uintptr)R.M->prog;
+				offset = pc-base;
+			}
+		}else
+#endif
 		if(R.M->m->jit != nil &&
 		   (native = hostjitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nativeexit)) > 0){
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)

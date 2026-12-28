@@ -74,6 +74,8 @@ static int nslots = JitSlots;
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
 static int jitoptimize;
+int hostjitchainmode;
+static HostJitChainStats chainstats;
 static int jitmanaged, jitmframes, jitmcalls, jitrets, jitframes, jitcalls;
 
 static int
@@ -110,6 +112,7 @@ hostjitinit(void)
 	{
 		char *opt = getenv("INFERNO_WIN_JIT_CACHE");
 		jitoptimize = opt != nil && strcmp(opt, "1") == 0;
+		hostjitchainmode = jithelpermode("INFERNO_WIN_JIT_CHAIN") == 1;
 		/* Helpers remain experimental pending native Windows tests. */
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
 		jitframes = jithelpermode("INFERNO_WIN_JIT_FRAME");
@@ -648,7 +651,7 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 	uchar *oldex;
 #endif
 
-	exit->transferred = exit->snapshot = 0;
+	exit->transferred = exit->snapshot = exit->guardfailed = 0;
 	j = m->jit;
 	if(j == nil || index < 0 || index >= m->nprog)
 		return 0;
@@ -710,7 +713,7 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 		return done;
 	}
 	if(result == JitGuardFailed){
-		failed = 1;
+		failed = exit->guardfailed = 1;
 		done = R.PC-(m->prog+index)-1;
 		R.PC = m->prog+index;
 		if(done <= 0)
@@ -744,4 +747,102 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 	}
 	return done;
 }
+
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+const HostJitChainStats *
+hostjitchainstats(void)
+{
+	return &chainstats;
+}
+
+/* Chain ordinary native blocks and transferring terminals in C, under the
+ * VM lock, without re-entering the general interpreter dispatch. Each native
+ * entry retains its own frame/module bounds, quantum, PC and guard checks.
+ * No generated code calls another native block. A helper may block, raise
+ * or reclaim its module: after it returns, use only the saved opcode (or
+ * RET snapshot) and the *live* R to select the next entry.
+ *
+ * Return the number of completed native blocks. As for xec's single-block
+ * path, leave exactly the final one-instruction loop decrement to xec.
+ * On zero return PC/IC are unchanged; on partial guard exit the completed
+ * prefix is committed and the failing instruction remains in Dis.
+ */
+int
+hostjitchain(Module *m, int index, HostJitChainExit *last, HostJitProfile profile)
+{
+	HostJitExit exit;
+	uintptr pc, base, off;
+	int blocks, done, op, prevop = INOP;
+
+	last->dis = 0;
+	for(blocks = 0; blocks < HostJitChainMax && R.IC > 0; ){
+		/* Do not consult m after a successful retiring RET. Capture
+		 * integer addresses before entry for diagnostics/profile only. */
+		pc = (uintptr)R.PC;
+		base = (uintptr)m->prog;
+		done = hostjitrun(m, index, R.IC, &exit);
+		if(done <= 0){
+			/* The next PC was validated before the attempt; the
+			 * normal interpreter path need not repeat this lookup. */
+			last->dis = 1;
+			break;
+		}
+		if(exit.snapshot)
+			op = exit.ops[done-1];
+		else
+			op = ((Inst*)pc)[done-1].op;
+		last->pc = pc+(done-1)*sizeof(Inst);
+		last->base = base;
+		last->op = op;
+		/* A link is counted only if its successor actually ran. */
+		if(blocks && cflag == 3){
+			if(blocks == 1)
+				chainstats.runs++;
+			chainstats.links++;
+			switch(prevop){
+			case IFRAME: chainstats.frame++; break;
+			case IMFRAME: chainstats.mframe++; break;
+			case ICALL: chainstats.call++; break;
+			case IMCALL: chainstats.mcall++; break;
+			case IRET: chainstats.ret++; break;
+			}
+		}
+		if(profile != nil)
+			profile((Inst*)pc, exit.snapshot ? exit.ops : nil, done, 1, 0);
+		prevop = op;
+		blocks++;
+		if(!exit.transferred){
+			R.PC = exit.pc;
+			R.IC -= done-1;
+		}
+		/* Transferring helpers already charged the prefix, possibly
+		 * changing the remaining quantum. Never re-use old jitprefix. */
+		--R.IC;
+		if(R.IC <= 0 || blocks == HostJitChainMax)
+			break;
+		if(exit.guardfailed){
+			last->dis = 1; /* exact failed instruction after prefix */
+			break;
+		}
+		/* Reacquire from the callee/caller, not the previous module.
+		 * Leave bad PCs, compiled domains and unsupported entries to xec. */
+		if(R.M->compiled || (m = R.M->m) == nil || R.M->prog != m->prog)
+			break;
+		pc = (uintptr)R.PC;
+		base = (uintptr)m->prog;
+		off = pc-base;
+		if(pc < base || off % sizeof(Inst) ||
+		   off / sizeof(Inst) >= (uintptr)m->nprog)
+			break;
+		if(m->jit == nil){
+			last->dis = 1;
+			break;
+		}
+		index = (int)(off / sizeof(Inst));
+	}
+	if(blocks)
+		R.IC++; /* xec still owns the final loop decrement */
+	return blocks;
+}
+#endif
 #endif

@@ -134,6 +134,7 @@ if [ -n "$jitarch" ]; then
         # The cache backend is experimental; test it explicitly, and also
         # verify that the default reference path retains its old behavior.
         export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2 INFERNO_WIN_JIT_MFRAME=2
+        export INFERNO_WIN_JIT_CHAIN=0
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
         if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
@@ -377,7 +378,46 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-CALL PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE call [1-9][0-9]* 0$'
         printf '%s\n' 'HOSTED64-AMD64-JIT-CALL-DEFAULT-OFF PASS'
-        # Qualify the application and loader tests with MCALL/RET/FRAME/CALL enabled.
+        # Chaining must leave individual helper switches independent. Compare
+        # the same deterministic local probe with and without the chain;
+        # also exercise concurrent calls and repeated last-reference RET.
+        for mode in 1 2 3; do
+            for cache in 0 1; do
+                for chain in 0 1; do
+                    out=$(INFERNO_WIN_JIT_CHAIN=$chain INFERNO_WIN_JIT_MOVP=$mode INFERNO_WIN_JIT_FRAME=$mode INFERNO_WIN_JIT_CALL=$mode INFERNO_WIN_JIT_MFRAME=$mode INFERNO_WIN_JIT_MCALL=$mode INFERNO_WIN_JIT_RET=$mode INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-frame-probe.dis </dev/null 2>&1)
+                    printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-FRAME PASS'
+                    printf '%s\n' "$out" | grep -E '^AMD64 JIT CHAIN runs '
+                    counts=$(printf '%s\n' "$out" | awk '/^AMD64 JIT PROFILE [a-z]/ && NF==6 {print}' | sort)
+                    if [ "$chain" = 0 ]; then
+                        reference=$counts
+                        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT CHAIN runs 0 links 0 frame 0 mframe 0 call 0 mcall 0 ret 0'
+                    else
+                        test "$counts" = "$reference"
+                        printf '%s\n' "$out" | awk '
+                            /^AMD64 JIT CHAIN / { runs=$5; links=$7; calls=$13; rets=$17 }
+                            END { exit !(runs>0 && links>=runs && calls>0 && rets>0) }'
+                        printf '%s\n' 'HOSTED64-AMD64-JIT-CHAIN-PROFILE-EQUIVALENCE PASS'
+                    fi
+                    for probe in call mcall ret; do
+                        out=$(INFERNO_WIN_JIT_CHAIN=$chain INFERNO_WIN_JIT_MOVP=$mode INFERNO_WIN_JIT_FRAME=$mode INFERNO_WIN_JIT_CALL=$mode INFERNO_WIN_JIT_MFRAME=$mode INFERNO_WIN_JIT_MCALL=$mode INFERNO_WIN_JIT_RET=$mode INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d "/tmp/hosted64-jit-$probe-probe.dis" </dev/null 2>&1)
+                        printf '%s\n' "$out" | grep -Fx "HOSTED64-JIT-$(printf '%s' "$probe" | tr '[:lower:]' '[:upper:]') PASS"
+                        if [ "$chain" = 1 ]; then
+                            printf '%s\n' "$out" | grep -E '^AMD64 JIT CHAIN runs [1-9][0-9]* links [1-9][0-9]* '
+                            if [ "$probe" = ret ]; then
+                                retired=$(printf '%s\n' "$out" | grep -Fxc 'AMD64 JIT: JitRetTarget native ret last module reference')
+                                test "$retired" -gt 1
+                            fi
+                        fi
+                    done
+                done
+            done
+        done
+        # Unset/invalid modes retain the ordinary dispatcher.
+        out=$(INFERNO_WIN_JIT_CHAIN= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-frame-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT CHAIN runs 0 links 0 frame 0 mframe 0 call 0 mcall 0 ret 0'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-CHAIN-DEFAULT-OFF PASS'
+        export INFERNO_WIN_JIT_CHAIN=1
+        # Qualify the application and loader tests with chaining and all helpers enabled.
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-2}
         export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-2}
         export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-2}

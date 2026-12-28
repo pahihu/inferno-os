@@ -14,6 +14,10 @@ int cflag = 3;
 static usize pagesize, metasize;
 static void *meta;
 static Inst destination;
+static Frame *newframe;
+static int localret, reclaimbudget = 1, mcallhandoff;
+static Inst *reclaimpc = &destination;
+static int profiled, profilecalls, profileframes, profilerets, profilesnapshot;
 static uintptr frame[16], callerframe[16];
 static struct { Heap h; Modlink link; } active;
 static Modlink caller;
@@ -82,8 +86,10 @@ hostjitmovp(WORD **s, WORD **d)
 uintptr __attribute__((ms_abi))
 hostjitframe(WORD *s, void **d)
 {
-	USED(s); USED(d);
-	abort();
+	USED(s);
+	require(newframe != nil, "test frame allocated");
+	*d = newframe;
+	return 0;
 }
 
 uintptr __attribute__((ms_abi))
@@ -108,7 +114,12 @@ uintptr __attribute__((ms_abi))
 hostjitmcall(void **s, Modlink **d, WORD *m, WORD i)
 {
 	USED(s); USED(d); USED(m); USED(i);
-	abort();
+	require(mcallhandoff && R.IC == 9, "MCALL entry prefix debit");
+	/* Simulate a builtin/domain handoff that resets the quantum and
+	 * overwrites the scratch prefix register. Never read it again. */
+	R.IC = 1;
+	R.jitprefix = 999;
+	return JitTransferred;
 }
 
 uintptr __attribute__((ms_abi))
@@ -117,15 +128,20 @@ hostjitret(void)
 	Module *m = R.M->m;
 	Inst *p = m->prog;
 
-	require(R.IC == 1 && R.PC == p+2, "prefix debit and precise RET PC");
+	if(localret){
+		Frame *f = (Frame*)R.FP;
+		R.PC = f->lr;
+		R.FP = f->fp;
+		return JitTransferred;
+	}
+	require(R.IC == reclaimbudget && R.PC == p+2, "prefix debit and precise RET PC");
 	hostjitretreport();
 	hostjitfree(m);
 	require(mprotect(p, pagesize, PROT_NONE) == 0, "revoke Dis text");
 	require(mprotect(m, pagesize, PROT_NONE) == 0, "revoke source module");
-	R.PC = &destination;
+	R.PC = reclaimpc;
 	R.M = &caller;
 	R.FP = (uchar*)callerframe;
-	R.IC = 1;
 	return JitTransferred;
 }
 
@@ -196,6 +212,215 @@ calldispatch(void)
 	puts("HOSTED64-AMD64-JIT-CALL-DISPATCH PASS");
 }
 
+/* Profile the same completed blocks as xec, including RET snapshots
+ * whose source text is now inaccessible. */
+static void
+chainprofile(Inst *p, uchar *snapshot, int n, int native, int final)
+{
+	int k, op;
+
+	require(native && !final, "chain profiles only native blocks");
+	profiled += n;
+	for(k = 0; k < n; k++){
+		op = snapshot != nil ? snapshot[k] : p[k].op;
+		profilecalls += op == ICALL;
+		profileframes += op == IFRAME;
+		profilerets += op == IRET;
+	}
+	profilesnapshot += snapshot != nil;
+}
+
+static void
+chaindispatch(void)
+{
+	Module m;
+	Inst p[8];
+	HostJitChainExit result;
+	uintptr callee[16];
+	Frame *f = (Frame*)frame;
+
+	memset(&m, 0, sizeof m);
+	memset(p, 0, sizeof p);
+	memset(callee, 0, sizeof callee);
+	m.prog = p;
+	m.nprog = nelem(p);
+	m.name = "ChainDispatch";
+	active.link.m = &m;
+	active.link.prog = p;
+	f->t = &type;
+	((Frame*)callee)->t = &type;
+	type.size = sizeof frame;
+	newframe = (Frame*)callee;
+	localret = 1;
+	R.M = &active.link;
+	R.MP = H;
+	R.FP = (uchar*)frame;
+	R.PC = p;
+	p[0].op = IFRAME;
+	p[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[0].d.ind = 64;
+	p[1].op = IMOVW;
+	p[1].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[1].s.imm = 19;
+	p[1].d.ind = 72;
+	p[2].op = ICALL;
+	p[2].add = SRC(AFP)|DST(AIMM)|AXNON;
+	p[2].s.ind = 64;
+	p[2].d.ins = p+5;
+	p[3] = p[1];
+	p[3].s.imm = 31;
+	p[5] = p[1];
+	p[5].s.imm = 42;
+	p[6].op = IRET;
+	p[6].add = SRC(AXXX)|DST(AXXX)|AXNON;
+	require(hostjitcompile(&m), "compile chain");
+	R.IC = 6;
+	require(hostjitchain(&m, 0, &result, chainprofile) == 4 &&
+		R.IC == 1 && R.PC == p+4 && R.FP == (uchar*)frame &&
+		frame[9] == 31 && callee[9] == 42 &&
+		result.pc == (uintptr)(p+3) && result.base == (uintptr)p &&
+		result.op == IMOVW && profiled == 6 &&
+		profileframes == 1 && profilecalls == 1 && profilerets == 1 &&
+		profilesnapshot == 1,
+		"FRAME/argument/CALL/RET/continuation exact quantum");
+	require(hostjitchainstats()->frame == 1 && hostjitchainstats()->call == 1 &&
+		hostjitchainstats()->ret == 1 && hostjitchainstats()->links == 3,
+		"successful transfer links counted");
+	R.PC = p;
+	R.IC = 3;
+	require(hostjitchain(&m, 0, &result, nil) == 2 &&
+		R.IC == 1 && R.PC == p+5 && R.FP == (uchar*)callee,
+		"quantum stops exactly at call");
+	R.FP = (uchar*)frame;
+	R.PC = p+1;
+	R.IC = 4;
+	frame[8] = (uintptr)H;
+	require(hostjitchain(&m, 1, &result, nil) == 1 &&
+		R.IC == 4 && R.PC == p+2 && R.FP == (uchar*)frame &&
+		frame[9] == 19 && result.op == IMOVW && result.dis,
+		"guard returns completed prefix without replay or debit");
+	R.PC = p+3;
+	R.IC = 4;
+	require(hostjitchain(&m, 3, &result, nil) == 1 &&
+		R.IC == 4 && R.PC == p+4 && result.dis,
+		"native prefix then unsupported entry can decode directly");
+	R.PC = p+4;
+	require(hostjitchain(&m, 4, &result, nil) == 0 &&
+		R.IC == 4 && R.PC == p+4 && result.dis, "unsupported entry unchanged");
+	hostjitfree(&m);
+	munmap(meta, metasize);
+	meta = nil;
+
+	/* A builtin MCALL may reset IC and the scratch prefix during a
+	 * handoff. No successor may execute after the new quantum expires. */
+	memset(p, 0, sizeof p);
+	p[0].op = IMOVW;
+	p[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[0].s.imm = 19;
+	p[0].d.ind = 72;
+	p[1].op = IMCALL;
+	p[1].add = SRC(AFP)|DST(AFP)|AXIMM;
+	p[1].s.ind = 64;
+	p[1].d.ind = 80;
+	p[2] = p[0];
+	p[2].s.imm = 99;
+	require(hostjitcompile(&m), "compile MCALL handoff");
+	R.PC = p;
+	R.IC = 10;
+	mcallhandoff = 1;
+	require(hostjitchain(&m, 0, &result, nil) == 1 &&
+		R.IC == 1 && R.PC == p+2 && frame[9] == 19 &&
+		result.op == IMCALL && !result.dis,
+		"MCALL handoff expires quantum without stale prefix debit");
+	mcallhandoff = 0;
+	hostjitfree(&m);
+	munmap(meta, metasize);
+	meta = nil;
+
+	/* Native branch loop must observe the chain cap before the quantum. */
+	memset(p, 0, sizeof p);
+	p[0].op = IJMP;
+	p[0].add = SRC(AXXX)|DST(AIMM)|AXNON;
+	p[0].d.ins = p;
+	require(hostjitcompile(&m), "compile branch loop");
+	R.PC = p;
+	R.IC = HostJitChainMax+3;
+	require(hostjitchain(&m, 0, &result, nil) == HostJitChainMax &&
+		R.IC == 4 && R.PC == p && result.op == IJMP,
+		"bounded chain yields to outer dispatch");
+	hostjitfree(&m);
+	munmap(meta, metasize);
+	meta = nil;
+	newframe = nil;
+	localret = 0;
+	puts("HOSTED64-AMD64-JIT-CHAIN-DISPATCH PASS");
+}
+
+static void
+chainretire(void)
+{
+	Module cm, *m;
+	Inst cp[2], *p;
+	HostJitChainExit result;
+	void *cmeta;
+	usize csize;
+	Frame *f = (Frame*)frame, *cf = (Frame*)callerframe;
+
+	memset(&cm, 0, sizeof cm);
+	memset(cp, 0, sizeof cp);
+	cm.prog = cp;
+	cm.nprog = nelem(cp);
+	cm.name = "ChainCaller";
+	caller.m = &cm;
+	caller.prog = cp;
+	cf->t = &type;
+	cp[0].op = IMOVW;
+	cp[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	cp[0].s.imm = 88;
+	cp[0].d.ind = 64;
+	require(hostjitcompile(&cm), "compile live caller");
+	cmeta = meta; csize = metasize;
+	meta = nil;
+
+	m = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+	p = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+	require(m != MAP_FAILED && p != MAP_FAILED, "departing module pages");
+	m->prog = p;
+	m->nprog = 2;
+	m->name = "ChainRetire";
+	m->ref = 1;
+	active.link.m = m;
+	active.link.prog = p;
+	active.h.ref = 1;
+	f->t = &type;
+	f->fp = (uchar*)callerframe;
+	f->mr = &caller;
+	p[0] = cp[0];
+	p[1].op = IRET;
+	p[1].add = SRC(AXXX)|DST(AXXX)|AXNON;
+	R.M = &active.link;
+	R.FP = (uchar*)frame;
+	R.PC = p;
+	R.IC = 3;
+	reclaimbudget = 2;
+	reclaimpc = cp;
+	profiled = profilesnapshot = 0;
+	require(hostjitcompile(m), "compile retiring module");
+	require(hostjitchain(m, 0, &result, chainprofile) == 2 &&
+		R.IC == 1 && R.M == &caller && R.PC == cp+1 &&
+		callerframe[8] == 88 && result.op == IMOVW &&
+		profiled == 3 && profilesnapshot == 1,
+		"chain resumes live caller after source text and metadata revoked");
+	munmap(p, pagesize);
+	munmap(m, pagesize);
+	munmap(meta, metasize);
+	meta = cmeta; metasize = csize;
+	hostjitfree(&cm);
+	munmap(meta, metasize);
+	meta = nil;
+	puts("HOSTED64-AMD64-JIT-CHAIN-RETIRE PASS");
+}
+
 int
 main(void)
 {
@@ -208,8 +433,12 @@ main(void)
 	require(setenv("INFERNO_WIN_JIT_RET", "2", 1) == 0, "enable fused RET");
 	require(setenv("INFERNO_WIN_JIT_CALL", "2", 1) == 0, "enable fused CALL");
 	require(setenv("INFERNO_WIN_JIT_CACHE", "1", 1) == 0, "enable short entries");
+	require(setenv("INFERNO_WIN_JIT_FRAME", "2", 1) == 0, "enable FRAME");
+	require(setenv("INFERNO_WIN_JIT_MCALL", "2", 1) == 0, "enable MCALL");
+	require(setenv("INFERNO_WIN_JIT_CHAIN", "1", 1) == 0, "enable chain");
 	require(hostjitinit(), "initialize JIT");
 	calldispatch();
+	chaindispatch();
 	m = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	p = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	require(m != MAP_FAILED && p != MAP_FAILED, "source pages");
@@ -222,6 +451,7 @@ main(void)
 	f->t = &type;
 	type.size = sizeof frame;
 	f->mr = &caller;
+	f->fp = nil;
 	p[0].op = IMOVW;
 	p[0].add = SRC(AIMM)|DST(AFP)|AXNON;
 	p[0].s.imm = 19;
@@ -251,5 +481,7 @@ main(void)
 	munmap(m, pagesize);
 	munmap(meta, metasize);
 	puts("HOSTED64-AMD64-JIT-RET-LIFETIME PASS");
+	meta = nil;
+	chainretire();
 	return 0;
 }

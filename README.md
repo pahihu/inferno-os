@@ -298,6 +298,15 @@ for the raw measurements and tested revision.
   and switches FP/PC using the shared interpreter call routine. Only
   loader-relocated immediate targets within the same module are eligible;
   the frame operand is guarded before the transferring prefix debit.
+  Combined native dispatch is opt-in via `INFERNO_WIN_JIT_CHAIN=1`
+  (default off). It runs up to 16 eligible native entries in C under the
+  VM lock, including FRAME, argument setup, CALL/MCALL and RET successors,
+  without re-entering the general Dis dispatcher between them. Each entry
+  still has independent bounds, precise exception PC and quantum checks.
+  The chain stops on exhausted quantum, guard fallback, an unavailable
+  native entry or a compiled domain. It reacquires the live module and
+  PC after every helper, including a RET that reclaimed its source.
+  No native-to-native jumps or new generated stack frames are used.
   Array slicing and other complex operations remain interpreted.
   Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
@@ -307,8 +316,9 @@ for the raw measurements and tested revision.
   Each opcode row contains interpreted dispatches then completed native
   instructions. The separate BLOCKS row counts completed native block
   dispatches and fused MOVP terminals; the MFRAME row counts fused MFRAME
-  terminals; the MCALL, RET, FRAME and CALL rows count their fused terminals. Profiling is not
-  suitable for timing runs.
+  terminals; the MCALL, RET, FRAME and CALL rows count their fused terminals. The CHAIN row counts multi-block runs, successful links to successor
+  entries and links after FRAME/MFRAME/CALL/MCALL/RET, without changing
+  the per-opcode dispatch histogram. Profiling is not suitable for timing runs.
   Experimental register reuse is opt-in via `INFERNO_WIN_JIT_CACHE=1`;
   the verified fused backend remains the default. Direct full-width scalar
   and SSE2 chains reuse their preceding result;
@@ -330,7 +340,8 @@ for the raw measurements and tested revision.
   `tests/hosted64/benchmark-frame.sh 5 5` for FRAME with all four other
   helpers fixed (default mode 3 each), and
   `tests/hosted64/benchmark-call.sh 5 5` for CALL with the five other
-  helpers fixed (default mode 3 each).
+  helpers fixed (default mode 3 each). Compare chaining off/on with
+  `tests/hosted64/benchmark-chain.sh 5 5` (all helpers default to mode 3).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

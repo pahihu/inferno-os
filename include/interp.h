@@ -441,6 +441,7 @@ struct HostJitExit {
 	Inst *pc;       /* next Dis PC for an ordinary block */
 	int transferred; /* terminal owns PC and scheduler state */
 	int snapshot;   /* RET may have reclaimed the source module */
+	int guardfailed; /* return only the completed prefix */
 	uchar ops[HostJitBlockMax]; /* source opcode snapshot for RET */
 };
 extern int hostjitinit(void);
@@ -448,6 +449,23 @@ extern int hostjitcompile(Module*);
 extern int hostjitrun(Module*, int, int, HostJitExit*);
 extern void hostjitfree(Module*);
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Combined native dispatch never retains executable or module pointers
+ * across an instruction helper. Last addresses are diagnostic values only. */
+enum { HostJitChainMax = 16 };
+typedef struct HostJitChainExit HostJitChainExit;
+struct HostJitChainExit {
+	uintptr pc, base;
+	int op;
+	int dis; /* next PC is validated and must be dispatched in Dis */
+};
+typedef struct HostJitChainStats HostJitChainStats;
+struct HostJitChainStats {
+	uvlong runs, links, frame, mframe, call, mcall, ret;
+};
+typedef void (*HostJitProfile)(Inst*, uchar*, int, int, int);
+extern int hostjitchainmode;
+extern int hostjitchain(Module*, int, HostJitChainExit*, HostJitProfile);
+extern const HostJitChainStats *hostjitchainstats(void);
 extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
 extern uintptr __attribute__((ms_abi)) hostjitframe(WORD*, void**);
 extern uintptr __attribute__((ms_abi)) hostjitmframe(Modlink**, void**, WORD*, WORD);

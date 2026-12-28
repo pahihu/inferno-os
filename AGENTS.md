@@ -80,6 +80,14 @@
   caller link. CALL does not switch modules or reclaim source text.
   Test short quanta, independent suffixes, guard fallback, local recursion,
   exception unwinding and combined use with FRAME and RET.
+  Combined native dispatch is independently opt-in via INFERNO_WIN_JIT_CHAIN=1.
+  Chain at most HostJitChainMax entries in C under the VM lock; never jump
+  from generated code into another entry. Charge each completed block once,
+  leave xec's final decrement, and stop at quantum, guard or unsupported
+  entry. Reacquire the live R.M and validate R.PC after each block: never
+  retain source module/entry pointers across RET or helper handoff.
+  Preserve each block's opcode snapshot, precise PC and profiling semantics.
+  Require profile equivalence and guard-page retirement/resume tests.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must
