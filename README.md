@@ -307,6 +307,15 @@ for the raw measurements and tested revision.
   native entry or a compiled domain. It reacquires the live module and
   PC after every helper, including a RET that reclaimed its source.
   No native-to-native jumps or new generated stack frames are used.
+  Direct local transfers are separately opt-in via `INFERNO_WIN_JIT_DIRECT=1`
+  (default off), and respect the existing CALL and RET modes. CALL links
+  the new frame and updates FP/PC without entering C. RET restores FP/SP/PC
+  directly only for a non-root, ordinary local frame with an empty pointer
+  map. Extended frames, managed references and module returns take the
+  same shared RET helper, without replay or double debit. With `-c2` or
+  `-c3`, distinct direct CALL/RET execution evidence distinguishes the
+  fast path from the cleanup helper. This does not yet link generated
+  blocks directly; it works with or without the C dispatcher chain.
   Array slicing and other complex operations remain interpreted.
   Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
@@ -342,6 +351,9 @@ for the raw measurements and tested revision.
   `tests/hosted64/benchmark-call.sh 5 5` for CALL with the five other
   helpers fixed (default mode 3 each). Compare chaining off/on with
   `tests/hosted64/benchmark-chain.sh 5 5` (all helpers default to mode 3).
+  Compare the direct local transfers with the shared helpers using
+  `tests/hosted64/benchmark-direct.sh 5 5` (all helpers default to mode 3,
+  chaining defaults to off).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

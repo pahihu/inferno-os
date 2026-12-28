@@ -533,6 +533,34 @@ jitcallop(Inst *i, JitEmit *e)
 	return e->n;
 }
 
+/* Local CALL is just a frame link and PC transfer. Preserve canonical
+ * decoded slots as in hostjitcall; no allocation or module change. */
+static int
+jitdirectcall(Inst *i, JitEmit *e)
+{
+	if(i->op != ICALL || (i->add & ARM) != AXNON ||
+	   UDST(i->add) != AIMM || USRC(i->add) == AIMM ||
+	   !jitptrslot(e, USRC(i->add), &i->s, Jax, 0))
+		return 0;
+	jrawmem(e, Jax, 0, sizeof(void*), J10, 0);
+	jitvalidptr(e, J10);
+	jitdebitprefix(e);
+	jrawmem(e, J9, offsetof(REG, s), 8, Jax, 1);
+	jb(e, 0x49); jb(e, 0xb8); jimm(e, (uintptr)&i->d.ins, 8);
+	jrawmem(e, J9, offsetof(REG, d), 8, J8, 1);
+	jrawmem(e, J9, offsetof(REG, m), 8, J8, 1);
+	jrawmem(e, J9, offsetof(REG, PC), 8, J11, 0);
+	jrawmem(e, J10, offsetof(Frame, lr), 8, J11, 1);
+	jrawmem(e, J10, offsetof(Frame, fp), 8, Jcx, 1);
+	jrawmem(e, J9, offsetof(REG, FP), 8, J10, 1);
+	jrawmem(e, J8, 0, 8, J11, 0);
+	jrawmem(e, J9, offsetof(REG, PC), 8, J11, 1);
+	jb(e, 0xb8); jimm(e, JitDirectTransferred, 4); jb(e, 0xc3);
+	e->kind = JitSingle;
+	e->features |= JitCall;
+	return e->n;
+}
+
 /* MFRAME writes a raw frame pointer, not a managed reference; MCALL
  * reads the frame and module slots. Resolve
  * source/destination slots and the middle index slot before transferring
@@ -601,6 +629,55 @@ jitretop(Inst *i, JitEmit *e)
 	jitguard(e, 5);
 	jitdebitprefix(e);
 	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3); /* jmp r11; bound below */
+	e->kind = JitSingle;
+	e->features |= JitReturn;
+	return e->n;
+}
+
+/* All slow RET branches converge before debit and the existing helper
+ * tail jump. Relative offsets survive checkpoint insertion and copying. */
+static int
+jitretbranch(JitEmit *e, int cc)
+{
+	int off;
+	jb(e, 0x0f); jb(e, 0x80|cc);
+	off = e->n;
+	jimm(e, 0, 4);
+	return off;
+}
+
+static int
+jitdirectret(Inst *i, JitEmit *e)
+{
+	int slow[3], k, end;
+	if(i->op != IRET || i->add != (SRC(AXXX)|DST(AXXX)|AXNON) ||
+	   !jitload(e, AFP, offsetof(Frame, fp), sizeof(void*), J10))
+		return 0;
+	jreg(e, 0x85, J10, J10);
+	jitguard(e, 5);
+	jrawmem(e, Jcx, offsetof(Frame, t), 8, Jax, 0);
+	jreg(e, 0x85, Jax, Jax);
+	slow[0] = jitretbranch(e, 4); /* extended frame */
+	jrawmem(e, Jcx, offsetof(Frame, mr), 8, J8, 0);
+	jreg(e, 0x85, J8, J8);
+	slow[1] = jitretbranch(e, 5); /* module return */
+	jrawmem(e, Jax, offsetof(Type, np), 4, J8, 0);
+	jreg(e, 0x85, J8, J8);
+	slow[2] = jitretbranch(e, 5); /* managed references */
+	jrawmem(e, Jcx, offsetof(Frame, lr), 8, J8, 0);
+	jitdebitprefix(e);
+	jrawmem(e, J9, offsetof(REG, FP), 8, J10, 1);
+	jrawmem(e, J9, offsetof(REG, SP), 8, Jcx, 1);
+	jrawmem(e, J9, offsetof(REG, PC), 8, J8, 1);
+	jb(e, 0xb8); jimm(e, JitDirectTransferred, 4); jb(e, 0xc3);
+	end = e->n;
+	for(k = 0; k < 3; k++){
+		e->n = slow[k];
+		jimm(e, end-slow[k]-4, 4);
+	}
+	e->n = end;
+	jitdebitprefix(e);
+	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3); /* bind shared RET below */
 	e->kind = JitSingle;
 	e->features |= JitReturn;
 	return e->n;
@@ -732,12 +809,9 @@ jitemitbody(Inst *i, JitEmit *e)
  * instruction. The public PC checkpoint is post-instruction, as in xec.
  * The caller counts only the completed prefix and retries the failed op. */
 static int
-jitemit(Inst *i, JitEmit *e)
+jitcheckpoint(Inst *i, JitEmit *e)
 {
 	JitEmit pc;
-
-	if(!jitemitbody(i, e))
-		return 0;
 	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp|JitMframe|JitMcall|JitReturn|JitFrame|JitCall))){
 		memset(&pc, 0, sizeof pc);
 		jitfpc(&pc, i);
@@ -748,6 +822,23 @@ jitemit(Inst *i, JitEmit *e)
 		e->n += pc.n;
 	}
 	return e->n;
+}
+
+static int
+jitemit(Inst *i, JitEmit *e)
+{
+	return jitemitbody(i, e) ? jitcheckpoint(i, e) : 0;
+}
+
+static int
+jitemitdirect(Inst *i, JitEmit *e)
+{
+	memset(e, 0, sizeof *e);
+	if(i->op == ICALL)
+		return jitdirectcall(i, e) ? jitcheckpoint(i, e) : 0;
+	if(i->op == IRET)
+		return jitdirectret(i, e) ? jitcheckpoint(i, e) : 0;
+	return jitemit(i, e);
 }
 
 /* A native prefix can freely clobber R8. Replace the final indirect

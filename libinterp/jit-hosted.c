@@ -56,6 +56,7 @@ struct JitModule {
 	int fused, partial, shortreported, movpfused, mframefused, mframeextend, mcallfused;
 	int retfused, retextend, retmodule, retlast;
 	int framefused, frameextend, callfused;
+	int directcallreported, directretreported, callhelperreported, rethelperreported;
 #endif
 	JitEntry entry[1];
 };
@@ -73,7 +74,7 @@ static int nslots = JitSlots;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
-static int jitoptimize;
+static int jitoptimize, jitdirect;
 int hostjitchainmode;
 static HostJitChainStats chainstats;
 static int jitmanaged, jitmframes, jitmcalls, jitrets, jitframes, jitcalls;
@@ -112,6 +113,7 @@ hostjitinit(void)
 	{
 		char *opt = getenv("INFERNO_WIN_JIT_CACHE");
 		jitoptimize = opt != nil && strcmp(opt, "1") == 0;
+		jitdirect = jithelpermode("INFERNO_WIN_JIT_DIRECT") == 1;
 		hostjitchainmode = jithelpermode("INFERNO_WIN_JIT_CHAIN") == 1;
 		/* Helpers remain experimental pending native Windows tests. */
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
@@ -213,15 +215,17 @@ jitencode(Module *m, int index, JitEmit *e)
 	   (!jitmcalls && m->prog[index].op == IMCALL) ||
 	   (!jitrets && m->prog[index].op == IRET))
 		return 0;
-#endif
-	if(!jitemit(&m->prog[index], e))
+	if(!(jitdirect ? jitemitdirect(&m->prog[index], e) : jitemit(&m->prog[index], e)))
 		return 0;
-#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	if(jitmanaged >= 2 && (e->features & JitMovp) &&
 	   !jitbindmovp(e, hostjitmovp))
 		return 0;
-	if((e->features & JitCall) && !jitbindcall(e, hostjitcall, jitcalls >= 2))
-		return 0;
+	if(e->features & JitCall){
+		if(jitdirect)
+			e->kind = jitcalls >= 2 ? JitTail : JitSingle;
+		else if(!jitbindcall(e, hostjitcall, jitcalls >= 2))
+			return 0;
+	}
 	if((e->features & JitMcall) && !jitbindmcall(e, hostjitmcall, jitmcalls >= 2))
 		return 0;
 	if((e->features & JitReturn) && !jitbindret(e, hostjitret, jitrets >= 2))
@@ -230,6 +234,9 @@ jitencode(Module *m, int index, JitEmit *e)
 		return 0;
 	if((e->features & JitMframe) &&
 	   !jitbindmframe(e, hostjitmframe, jitmframes >= 2))
+		return 0;
+#else
+	if(!jitemit(&m->prog[index], e))
 		return 0;
 #endif
 	if(e->kind == JitBranch
@@ -492,12 +499,12 @@ publishfailed:
 #endif
 }
 
-/* Ordinary exits report after returning. RET must report in its helper,
- * while the departing module, text and executable allocation still live. */
+/* Ordinary and direct exits report after returning. A helper RET must
+ * report before cleanup, while the departing module and code still live. */
 static void
 jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	, int shortentry, int failed, uchar *oldex
+	, int shortentry, int failed, uchar *oldex, int direct
 #endif
 )
 {
@@ -564,6 +571,26 @@ jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
 			print(HOSTJIT_ARCH " JIT: %s native partial block fallback\n", m->name);
 		}
 #endif
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(features & JitCall){
+			if(direct && !j->directcallreported){
+				j->directcallreported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native direct call executed\n", m->name);
+			}else if(!direct && !j->callhelperreported){
+				j->callhelperreported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native call helper executed\n", m->name);
+			}
+		}
+		if(features & JitReturn){
+			if(direct && !j->directretreported){
+				j->directretreported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native direct ret executed\n", m->name);
+			}else if(!direct && !j->rethelperreported){
+				j->rethelperreported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native ret helper executed\n", m->name);
+			}
+		}
+#endif
 		features &= ~j->features;
 		j->features |= features;
 		if(features & JitBranches)
@@ -579,10 +606,6 @@ jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
 			print(HOSTJIT_ARCH " JIT: %s native array index executed\n", m->name);
 		if(features & JitIndirect)
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
-		if(features & JitReturn)
-			print(HOSTJIT_ARCH " JIT: %s native ret helper executed\n", m->name);
-		if(features & JitCall)
-			print(HOSTJIT_ARCH " JIT: %s native call helper executed\n", m->name);
 		if(features & JitMcall)
 			print(HOSTJIT_ARCH " JIT: %s native mcall helper executed\n", m->name);
 		if(features & JitFrame)
@@ -618,7 +641,7 @@ hostjitretreport(void)
 	j = m->jit;
 	done = R.jitprefix+1;
 	index = R.PC-m->prog-done;
-	jitreport(m, j, &j->entry[index], index, done, 0, 0, R.EX);
+	jitreport(m, j, &j->entry[index], index, done, 0, 0, R.EX, 0);
 	f = (Frame*)R.FP;
 	if(!j->retextend && f->t == nil){
 		j->retextend = 1;
@@ -719,6 +742,12 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 		if(done <= 0)
 			return 0; /* retry first instruction in Dis */
 		exit->pc = m->prog+index+done;
+	}else if(result == JitDirectTransferred){
+		/* No helper ran: source metadata is still live. RET's snapshot
+		 * remains available to the same profiling protocol. */
+		exit->transferred = 1;
+		exit->snapshot = retiring;
+		exit->pc = R.PC;
 	}else if(result == JitTransferred && (b->features & (JitMcall|JitCall))){
 		/* The terminal charged its completed prefix before the
 		 * helper. Do not restore caller PC or charge it again. */
@@ -740,7 +769,7 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 #endif
 	if(cflag > 1){
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-		jitreport(m, j, b, index, done, shortentry, failed, oldex);
+		jitreport(m, j, b, index, done, shortentry, failed, oldex, result == JitDirectTransferred);
 #else
 		jitreport(m, j, b, index, done);
 #endif

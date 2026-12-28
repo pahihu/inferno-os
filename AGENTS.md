@@ -88,6 +88,14 @@
   retain source module/entry pointers across RET or helper handoff.
   Preserve each block's opcode snapshot, precise PC and profiling semantics.
   Require profile equivalence and guard-page retirement/resume tests.
+  Direct local transfers are opt-in via INFERNO_WIN_JIT_DIRECT=1 and
+  respect existing CALL/RET mode selection. Direct CALL must preserve
+  canonical operand slots and caller link; direct RET is limited to
+  ordinary non-root local frames with non-nil t, zero np and nil mr.
+  Other returns branch to the shared helper before debit/side effects.
+  Distinguish direct-transfer exits from helper exits so only the latter
+  may have revoked source metadata. Keep precise PC, suffix, quantum,
+  guard, profile, cleanup and guard-page retirement tests passing.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

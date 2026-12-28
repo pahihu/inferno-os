@@ -41,7 +41,8 @@ if [ "$platform" = Linux/amd64 ]; then
     printf "%s\n" "HOSTED64-DAS-AMD64 PASS"
     cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
         tests/hosted64/jit-ret-lifetime.c -o "$ROOT/tmp/hosted64-jit-ret-lifetime"
-    "$ROOT/tmp/hosted64-jit-ret-lifetime"
+    INFERNO_WIN_JIT_DIRECT=0 "$ROOT/tmp/hosted64-jit-ret-lifetime"
+    INFERNO_WIN_JIT_DIRECT=1 "$ROOT/tmp/hosted64-jit-ret-lifetime"
 fi
 $cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
     tests/hosted64/jit-emit.c -o "$ROOT/tmp/hosted64-jit-emit$exe"
@@ -134,7 +135,7 @@ if [ -n "$jitarch" ]; then
         # The cache backend is experimental; test it explicitly, and also
         # verify that the default reference path retains its old behavior.
         export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2 INFERNO_WIN_JIT_MFRAME=2
-        export INFERNO_WIN_JIT_CHAIN=0
+        export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
         if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
@@ -416,6 +417,50 @@ if [ -n "$jitarch" ]; then
         out=$(INFERNO_WIN_JIT_CHAIN= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-frame-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'AMD64 JIT CHAIN runs 0 links 0 frame 0 mframe 0 call 0 mcall 0 ret 0'
         printf '%s\n' 'HOSTED64-AMD64-JIT-CHAIN-DEFAULT-OFF PASS'
+        # Direct local transfers must match the helper-only reference, even
+        # across extending returns, and coexist with bounded chaining.
+        "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-direct-probe.dis" tests/hosted64/jit-direct-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-direct-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-DIRECT PASS"
+        for mode in 1 2 3; do
+            for cache in 0 1; do
+                for chain in 0 1; do
+                    for direct in 0 1; do
+                        out=$(INFERNO_WIN_JIT_DIRECT=$direct INFERNO_WIN_JIT_CHAIN=$chain INFERNO_WIN_JIT_FRAME=$mode INFERNO_WIN_JIT_CALL=$mode INFERNO_WIN_JIT_RET=$mode INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-direct-probe.dis </dev/null 2>&1)
+                        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-DIRECT PASS'
+                        counts=$(printf '%s\n' "$out" | awk '/^AMD64 JIT PROFILE [a-z]/ && NF==6 {print}' | sort)
+                        if [ "$direct" = 0 ]; then
+                            reference=$counts
+                            if printf '%s\n' "$out" | grep -q 'native direct .* executed'; then
+                                echo 'direct transfers unexpectedly active' >&2; exit 1
+                            fi
+                        else
+                            test "$counts" = "$reference"
+                            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitDirectProbe native direct call executed'
+                            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitDirectProbe native direct ret executed'
+                            if [ "$mode" != 3 ]; then
+                                printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitDirectProbe native ret stack extension'
+                            fi
+                            printf '%s\n' 'HOSTED64-AMD64-JIT-DIRECT-PROFILE-EQUIVALENCE PASS'
+                        fi
+                    done
+                done
+            done
+        done
+        # Managed, exception, cross-module and retirement paths must still
+        # execute through shared helpers when the direct path is enabled.
+        for probe in call ret; do
+            out=$(INFERNO_WIN_JIT_DIRECT=1 INFERNO_WIN_JIT_CHAIN=1 INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_RET=2 INFERNO_WIN_JIT_MCALL=2 "$emu" -r "$ROOT" -c3 -d "/tmp/hosted64-jit-$probe-probe.dis" </dev/null 2>&1)
+            printf '%s\n' "$out" | grep -Fx "HOSTED64-JIT-$(printf '%s' "$probe" | tr '[:lower:]' '[:upper:]') PASS"
+            if [ "$probe" = ret ]; then
+                retired=$(printf '%s\n' "$out" | grep -Fxc 'AMD64 JIT: JitRetTarget native ret last module reference')
+                test "$retired" -gt 1
+            else
+                printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitCallProbe native ret helper executed'
+            fi
+        done
+        printf '%s\n' 'HOSTED64-AMD64-JIT-DIRECT-FALLBACK PASS'
+        export INFERNO_WIN_JIT_DIRECT=1
         export INFERNO_WIN_JIT_CHAIN=1
         # Qualify the application and loader tests with chaining and all helpers enabled.
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-2}

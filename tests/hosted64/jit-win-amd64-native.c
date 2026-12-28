@@ -31,7 +31,7 @@ static int callbudget, callhandoff, entrybudget = 8;
 static int retcalls, retbudget, rethandoff, bindret;
 static int framecalls, callcalls;
 static int localframecalls, bindframe;
-static int localcallcalls, bindcall, localcallbudget;
+static int localcallcalls, bindcall, localcallbudget, direct;
 static void **localcallsrc;
 static Inst **localcalldst;
 static WORD *localframesrc;
@@ -149,7 +149,7 @@ runfrom(Inst *inst, int n, int start)
 
 	memset(&cache, 0, sizeof cache);
 	for(k = 0; k < n; k++){
-		if(!jitemit(inst+k, &e)){
+		if(!(direct ? jitemitdirect(inst+k, &e) : jitemit(inst+k, &e))){
 			check(0, "missing native lowering");
 			return 0;
 		}
@@ -159,7 +159,7 @@ runfrom(Inst *inst, int n, int start)
 			check(jitbindframe(&e, testframe, bindframe), "bind FRAME helper");
 		if(e.features & JitMframe)
 			check(jitbindmframe(&e, testmframe, bindmframe), "bind MFRAME helper");
-		if(e.features & JitCall)
+		if((e.features & JitCall) && !direct)
 			check(jitbindcall(&e, testcall, bindcall), "bind CALL helper");
 		if(e.features & JitMcall)
 			check(jitbindmcall(&e, testmcall, bindmcall), "bind MCALL helper");
@@ -1016,6 +1016,99 @@ rettests(void)
 	bindret = 0;
 }
 
+/* Direct transfers must never call C on the simple path. */
+static void
+directtests(void)
+{
+	Inst i[3], target;
+	Frame callee, *f = (Frame*)frame;
+	Type t;
+	uintptr slots[2];
+	int calls, rets;
+	memset(i, 0, sizeof i);
+	memset(&callee, 0, sizeof callee);
+	memset(&t, 0, sizeof t);
+	calls = localcallcalls;
+	rets = retcalls;
+	direct = 1;
+	i[0].op = IMOVW;
+	i[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[0].s.imm = 19;
+	i[0].d.ind = 72;
+	i[1].op = ICALL;
+	i[1].add = SRC(AFP)|DST(AIMM)|AXNON;
+	i[1].s.ind = 64;
+	i[1].d.ins = &target;
+	frame[8] = (uintptr)&callee;
+	regs.FP = (uchar*)frame;
+	regs.SP = (uchar*)data;
+	entrybudget = 2;
+	check(run(i, 2) == JitDirectTransferred && regs.IC == 1 &&
+	      frame[9] == 19 && regs.FP == (uchar*)&callee &&
+	      callee.lr == i+2 && callee.fp == (uchar*)frame &&
+	      regs.PC == &target && regs.SP == (uchar*)data &&
+	      regs.s == &frame[8] && regs.d == &i[1].d.ins &&
+	      regs.m == regs.d && localcallcalls == calls, "direct CALL exact state");
+	frame[8] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && regs.IC == 2 &&
+	      regs.PC == i+2 && localcallcalls == calls, "direct CALL guard");
+	frame[8] = (uintptr)&callee;
+	frame[9] = 99;
+	check(runfrom(i, 2, 1) == JitDirectTransferred && regs.IC == 2 &&
+	      frame[9] == 99 && localcallcalls == calls, "direct CALL suffix");
+	i[1].add = SRC(AMP)|DST(AIMM)|AXNON;
+	i[1].s.ind = 16;
+	data[2] = (uintptr)&callee;
+	check(runfrom(i, 2, 1) == JitDirectTransferred && regs.s == &data[2] &&
+	      regs.PC == &target && localcallcalls == calls, "direct CALL module slot");
+	i[1].add = SRC(AIND|AFP)|DST(AIMM)|AXNON;
+	i[1].s.i.f = 64; i[1].s.i.s = 8;
+	frame[8] = (uintptr)slots;
+	slots[1] = (uintptr)&callee;
+	check(runfrom(i, 2, 1) == JitDirectTransferred && regs.s == &slots[1] &&
+	      regs.PC == &target, "direct CALL indirect frame slot");
+	i[1].add = SRC(AIND|AMP)|DST(AIMM)|AXNON;
+	i[1].s.i.f = 16;
+	data[2] = (uintptr)slots;
+	check(runfrom(i, 2, 1) == JitDirectTransferred && regs.s == &slots[1] &&
+	      regs.PC == &target, "direct CALL indirect module slot");
+	data[2] = (uintptr)H;
+	check(runfrom(i, 2, 1) == JitGuardFailed && regs.PC == i+2 &&
+	      regs.IC == 2 && localcallcalls == calls, "direct CALL indirect nil guard");
+	i[1].op = IRET;
+	i[1].add = SRC(AXXX)|DST(AXXX)|AXNON;
+	f->lr = &target;
+	f->fp = (uchar*)data;
+	f->mr = nil;
+	f->t = &t;
+	regs.FP = (uchar*)frame;
+	check(run(i, 2) == JitDirectTransferred && regs.IC == 1 &&
+	      regs.PC == &target && regs.FP == (uchar*)data &&
+	      regs.SP == (uchar*)frame && retcalls == rets, "direct RET exact state");
+	frame[9] = 99;
+	check(runfrom(i, 2, 1) == JitDirectTransferred && regs.IC == 2 &&
+	      frame[9] == 99 && retcalls == rets, "direct RET suffix");
+	f->fp = nil;
+	check(run(i, 2) == JitGuardFailed && regs.IC == 2 &&
+	      regs.PC == i+2 && retcalls == rets, "direct RET root guard");
+	f->fp = (uchar*)data;
+	f->t = nil;
+	calltarget = &target;
+	check(run(i, 2) == JitTransferred && retcalls == ++rets &&
+	      retbudget == 1, "extended RET uses helper");
+	f->t = &t;
+	t.np = 1;
+	check(run(i, 2) == JitTransferred && retcalls == ++rets &&
+	      retbudget == 1, "managed RET uses helper");
+	t.np = 0;
+	f->mr = (Modlink*)data;
+	check(run(i, 2) == JitTransferred && retcalls == ++rets &&
+	      retbudget == 1, "module RET uses helper");
+	memset(f, 0, sizeof *f);
+	direct = 0;
+	entrybudget = 8;
+}
+
 /* Earlier writes must survive a later failed guard, and a suffix must
  * execute independently. Include a branch and SSE2 after a guarded index. */
 static void
@@ -1404,6 +1497,7 @@ main(void)
 	mcalltests();
 	calltests();
 	rettests();
+	directtests();
 	fusiontests();
 	cachetests();
 	leatests();

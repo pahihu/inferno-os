@@ -26,14 +26,17 @@ test -x "$emu"
 unset EMU
 export INFERNO_WIN_JIT_CACHE=${INFERNO_WIN_JIT_CACHE:-1}
 helper=${INFERNO_JIT_BENCH_HELPER:-MOVP}
-if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ]; then
+if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ]; then
     export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-0}
 fi
-if [ "$helper" != CALL ] && [ "$helper" != CHAIN ]; then
+if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ]; then
     export INFERNO_WIN_JIT_CALL=${INFERNO_WIN_JIT_CALL:-0}
 fi
 if [ "$helper" != CHAIN ]; then
     export INFERNO_WIN_JIT_CHAIN=${INFERNO_WIN_JIT_CHAIN:-0}
+fi
+if [ "$helper" != DIRECT ]; then
+    export INFERNO_WIN_JIT_DIRECT=${INFERNO_WIN_JIT_DIRECT:-0}
 fi
 case "$helper" in
     MOVP)
@@ -75,8 +78,8 @@ case "$helper" in
         export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-3}
         export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-3}
         fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET FRAME=$INFERNO_WIN_JIT_FRAME";;
-    CHAIN)
-        modevar=INFERNO_WIN_JIT_CHAIN
+    CHAIN|DIRECT)
+        modevar=INFERNO_WIN_JIT_$helper
         export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
         export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-3}
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-3}
@@ -86,14 +89,17 @@ case "$helper" in
         fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET FRAME=$INFERNO_WIN_JIT_FRAME CALL=$INFERNO_WIN_JIT_CALL";;
     *) echo 'unknown helper benchmark' >&2; exit 1;;
 esac
-if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ]; then
+if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ]; then
     fixed="$fixed FRAME=$INFERNO_WIN_JIT_FRAME"
 fi
-if [ "$helper" != CALL ] && [ "$helper" != CHAIN ]; then
+if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ]; then
     fixed="$fixed CALL=$INFERNO_WIN_JIT_CALL"
 fi
 if [ "$helper" != CHAIN ]; then
     fixed="$fixed CHAIN=$INFERNO_WIN_JIT_CHAIN"
+fi
+if [ "$helper" != DIRECT ]; then
+    fixed="$fixed DIRECT=$INFERNO_WIN_JIT_DIRECT"
 fi
 mkdir -p tmp
 sed "s/^Benchrepeats: con 0;$/Benchrepeats: con $batches;/" tests/hosted64/polyhedra-probe.b > tmp/hosted64-movp-bench.b
@@ -103,6 +109,9 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 printf '%s benchmark: %s, cache=%s, %s, %s runs/mode, %s scans/run after warmup\n' "$helper" "$platform" "$INFERNO_WIN_JIT_CACHE" "$fixed" "$reps" "$batches"
 if [ "$helper" = CHAIN ]; then
     printf 'Modes: 0 ordinary dispatch, 1 chained native dispatch (both -c1)\n'
+    allmodes='0 1'
+elif [ "$helper" = DIRECT ]; then
+    printf 'Modes: 0 shared CALL/RET helpers, 1 direct local transfers (both -c1)\n'
     allmodes='0 1'
 else
     printf 'Modes: 0 interpreted %s, 1 standalone, 2 fused terminals, 3 fused-only (all -c1)\n' "$helper"
@@ -116,7 +125,7 @@ while [ "$i" -le "$reps" ]; do
         0) modes='0 1 2 3';; 1) modes='1 2 3 0';;
         2) modes='2 3 0 1';; 3) modes='3 0 1 2';;
     esac
-    if [ "$helper" = CHAIN ]; then
+    if [ "$helper" = CHAIN ] || [ "$helper" = DIRECT ]; then
         case $((i % 2)) in 0) modes='0 1';; 1) modes='1 0';; esac
     fi
     for mode in $modes; do
