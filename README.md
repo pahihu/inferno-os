@@ -320,7 +320,7 @@ for the raw measurements and tested revision.
   `INFERNO_WIN_JIT_LINK=1` (default off). Branches, ordinary fallthroughs
   and direct local CALL can jump to a complete, nontrapping same-module
   successor. The link checks its quantum and live frame/module bounds;
-  cache suffix stubs remain independent. One native jump per dispatch is
+  cache suffix stubs remain independent. By default one native jump per dispatch is
   allowed. Guarded, FP-trapping and helper-ending successors stay in the
   existing dispatcher. Rel32 links are resolved
   before RX publication and cannot outlive or cross their module.
@@ -332,7 +332,17 @@ for the raw measurements and tested revision.
   module data bound and remaining quantum before the jump. Unsupported
   targets, root/process returns, extended frames and cleanup/module
   returns retain the existing paths. The RETLINK row counts actual dynamic
-  return jumps (a subset of LINK); one jump per native dispatch still applies.
+  return jumps (a subset of LINK).
+  Experimental bounded native multi-linking is enabled with
+  `INFERNO_WIN_JIT_MULTILINK=1` (requires LINK=1, default off). Up to
+  15 consecutive native successor jumps share one native invocation,
+  limited also by the remaining quantum and the outer 16-block chain cap.
+  A direct CALL or simple local RET may start the sequence, but subsequent
+  entries must be complete nontrapping leaf suffixes. Every successful
+  jump records its entry for exact per-block profiling and final PC
+  reconstruction; helpers and potentially retiring successors remain
+  dispatcher boundaries. The `-c3` MULTILINK row reports runs with two
+  or more jumps and the maximum number of jumps in such a run.
   The `-c3` LINK row counts executed native jumps; both original block
   profiles and exact final Dis PC/quantum are preserved.
   Array slicing and other complex operations remain interpreted.
@@ -376,7 +386,9 @@ for the raw measurements and tested revision.
   `tests/hosted64/benchmark-link.sh 5 5` (all helpers default to mode 3,
   direct transfers on and chaining off). Compare dynamic RET links with
   `tests/hosted64/benchmark-ret-link.sh 5 5` (static links and direct transfers
-  on, all helpers default to mode 3, chaining off).
+  on, all helpers default to mode 3, chaining off). Compare one native
+  jump with bounded multi-linking using `tests/hosted64/benchmark-multilink.sh 5 5`
+  (LINK, DIRECT and RETLINK on, helpers mode 3, chaining off).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

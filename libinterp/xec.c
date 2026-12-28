@@ -1889,6 +1889,7 @@ jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 		chain->call, chain->mcall, chain->ret);
 	fprint(2, "AMD64 JIT LINK successors %llud\n", hostjitlinks());
 	fprint(2, "AMD64 JIT RETLINK successors %llud\n", hostjitretlinks());
+	fprint(2, "AMD64 JIT MULTILINK runs %llud max %d\n", hostjitmultiruns(), hostjitmultimax());
 	fprint(2, "AMD64 JIT PROFILE end\n");
 }
 #endif
@@ -1968,7 +1969,8 @@ xec(Prog *p)
 			if(cflag == 3){
 				if(nativeexit.linked){
 					jitprofile((Inst*)startpc, nil, nativeexit.linked, 1, 0);
-					jitprofile(nativeexit.linkpc, nil, native-nativeexit.linked, 1, 0);
+					for(int k = 0; k < nativeexit.nlinks; k++)
+						jitprofile(nativeexit.links[k].pc, nil, nativeexit.links[k].n, 1, 0);
 				}else
 					jitprofile((Inst*)startpc, nativeexit.snapshot ? nativeexit.ops : nil, native, 1, 0);
 			}
@@ -1977,7 +1979,7 @@ xec(Prog *p)
 			 * source module may have been destroyed by the transfer. */
 			#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 			if(nativeexit.linked)
-				prevpc = nativeexit.linkpc+native-nativeexit.linked-1;
+				prevpc = nativeexit.links[nativeexit.nlinks-1].pc+nativeexit.links[nativeexit.nlinks-1].n-1;
 			else
 #endif
 			prevpc = (Inst*)(startpc+(native-1)*sizeof(Inst));

@@ -621,6 +621,84 @@ retlinkdispatch(void)
 }
 
 static void
+multilinkdispatch(void)
+{
+	Module m;
+	Inst p[4];
+	HostJitExit result;
+	HostJitChainExit chain;
+	Frame *f = (Frame*)frame, *cf = (Frame*)callerframe;
+	int k;
+
+	memset(&m, 0, sizeof m);
+	memset(p, 0, sizeof p);
+	memset(f, 0, sizeof *f);
+	memset(cf, 0, sizeof *cf);
+	m.prog = p; m.nprog = nelem(p); m.name = "MultiLinkDispatch";
+	active.link.m = &m; active.link.prog = p;
+	R.M = &active.link; R.MP = H;
+	f->t = cf->t = &type; type.size = sizeof frame;
+	f->fp = (uchar*)cf; f->lr = p+1;
+	p[0].op = IRET; p[0].add = SRC(AXXX)|DST(AXXX)|AXNON;
+	p[1].op = IJMP; p[1].add = SRC(AXXX)|DST(AIMM)|AXNON;
+	p[1].d.ins = p+3;
+	p[3] = p[1]; p[3].d.ins = p+1;
+	jitmulti = 1;
+	require(hostjitcompile(&m), "compile multiple native successor links");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 30;
+	require(hostjitrun(&m, 0, 30, &result) == HostJitChainMax &&
+		result.nlinks == HostJitChainMax-1 && R.IC == 30-HostJitChainMax+1 &&
+		R.PC == p+3 && R.FP == (uchar*)cf && R.SP == (uchar*)f,
+		"dynamic RET followed by bounded native branch cycle");
+	for(k = 0; k < result.nlinks; k++)
+		require(result.links[k].pc == p+(k%2 ? 3 : 1) && result.links[k].n == 1,
+			"ordered successor trace including repeated entries");
+	R.PC = p+1; R.IC = 5;
+	require(hostjitrun(&m, 1, 5, &result) == 5 && result.nlinks == 4 &&
+		R.PC == p+3 && R.IC == 1, "multi-link quantum exhaustion");
+	R.PC = p+1; R.IC = 30;
+	require(jitrun(&m, 1, 30, &result, 2) == 3 && result.nlinks == 2 &&
+		R.PC == p+3 && R.IC == 28, "remaining outer chain cap");
+	R.PC = p+1; R.IC = 30;
+	require(hostjitchain(&m, 1, &chain, nil) == HostJitChainMax &&
+		R.PC == p+1 && R.IC == 30-HostJitChainMax+1 &&
+		chain.pc == (uintptr)(p+3), "multi-link chain last opcode and cap");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	/* CALL changes the frame, then two distinct leaf blocks consume
+	 * different lengths. Stop before a later bound failure or short quantum. */
+	memset(p, 0, sizeof p);
+	p[0].op = ICALL; p[0].add = SRC(AFP)|DST(AIMM)|AXNON;
+	p[0].s.ind = 64; p[0].d.ins = p+1;
+	p[1].op = IMOVW; p[1].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[1].s.imm = 13; p[1].d.ind = 72;
+	p[2].op = IJMP; p[2].add = SRC(AXXX)|DST(AIMM)|AXNON;
+	p[2].d.ins = p+3;
+	p[3] = p[1]; p[3].s.imm = 27; p[3].d.ind = 80;
+	require(hostjitcompile(&m), "compile multiple CALL successors");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 4;
+	frame[8] = (uintptr)cf; callerframe[9] = callerframe[10] = 0;
+	require(hostjitrun(&m, 0, 4, &result) == 4 && result.nlinks == 2 &&
+		result.links[0].pc == p+1 && result.links[0].n == 2 &&
+		result.links[1].pc == p+3 && result.links[1].n == 1 &&
+		R.PC == p+4 && R.IC == 1 && R.FP == (uchar*)cf &&
+		callerframe[9] == 13 && callerframe[10] == 27 && cf->lr == p+1,
+		"CALL trace of unequal length successors and final PC");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 3;
+	callerframe[10] = 0;
+	require(hostjitrun(&m, 0, 3, &result) == 3 && result.nlinks == 1 &&
+		R.IC == 1 && R.PC == p+3 && callerframe[10] == 0,
+		"CALL multi-link stops before exhausted quantum");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 4;
+	type.size = 80; /* enough for first successor, not second */
+	require(hostjitrun(&m, 0, 4, &result) == 3 && result.nlinks == 1 &&
+		R.IC == 2 && R.PC == p+3 && callerframe[10] == 0,
+		"CALL multi-link stops before later frame bound failure");
+	type.size = sizeof frame;
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	puts("HOSTED64-AMD64-JIT-MULTILINK-DISPATCH PASS");
+}
+
+static void
 chainretire(void)
 {
 	Module cm, *m;
@@ -702,11 +780,13 @@ main(void)
 	require(setenv("INFERNO_WIN_JIT_CHAIN", "1", 1) == 0, "enable chain");
 	require(setenv("INFERNO_WIN_JIT_LINK", "0", 1) == 0, "baseline before link tests");
 	require(setenv("INFERNO_WIN_JIT_RETLINK", "0", 1) == 0, "baseline before RET links");
+	require(setenv("INFERNO_WIN_JIT_MULTILINK", "0", 1) == 0, "baseline before multiple links");
 	require(hostjitinit(), "initialize JIT");
 	calldispatch();
 	chaindispatch();
 	linkdispatch();
 	retlinkdispatch();
+	multilinkdispatch();
 	m = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	p = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	require(m != MAP_FAILED && p != MAP_FAILED, "source pages");

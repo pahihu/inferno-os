@@ -229,6 +229,8 @@ struct Type
 	uchar	map[STRUCTALIGN];
 };
 
+enum { HostJitChainMax = 16 };
+
 struct REG
 {
 	Inst*		PC;		/* Program counter */
@@ -249,6 +251,8 @@ struct REG
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	int		jitprefix;	/* transferring entry's prefix count; live only until terminal */
 	int		jitlinkremaining, jitlinkindex; /* bounded native successor scratch */
+	int		jitlinkcount, jitlinklimit;
+	int		jitlinktrace[HostJitChainMax-1];
 	WORD		jitlinkmp; /* validated module data bound */
 #endif
 };
@@ -446,7 +450,9 @@ struct HostJitExit {
 	int guardfailed; /* return only the completed prefix */
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	int linked;     /* first block length if a second native block ran */
-	Inst *linkpc;   /* start of second block, in the same live module */
+	Inst *linkpc;   /* start of first successor, in the same live module */
+	int nlinks;
+	struct { Inst *pc; int n; } links[HostJitChainMax-1];
 #endif
 	uchar ops[HostJitBlockMax]; /* source opcode snapshot for RET */
 };
@@ -457,7 +463,6 @@ extern void hostjitfree(Module*);
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 /* Combined native dispatch never retains executable or module pointers
  * across an instruction helper. Last addresses are diagnostic values only. */
-enum { HostJitChainMax = 16 };
 typedef struct HostJitChainExit HostJitChainExit;
 struct HostJitChainExit {
 	uintptr pc, base;
@@ -474,6 +479,8 @@ extern int hostjitchain(Module*, int, HostJitChainExit*, HostJitProfile);
 extern const HostJitChainStats *hostjitchainstats(void);
 extern uvlong hostjitlinks(void);
 extern uvlong hostjitretlinks(void);
+extern uvlong hostjitmultiruns(void);
+extern int hostjitmultimax(void);
 extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
 extern uintptr __attribute__((ms_abi)) hostjitframe(WORD*, void**);
 extern uintptr __attribute__((ms_abi)) hostjitmframe(Modlink**, void**, WORD*, WORD);

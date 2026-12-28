@@ -26,27 +26,32 @@ test -x "$emu"
 unset EMU
 export INFERNO_WIN_JIT_CACHE=${INFERNO_WIN_JIT_CACHE:-1}
 helper=${INFERNO_JIT_BENCH_HELPER:-MOVP}
-if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ]; then
+if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ]; then
     export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-0}
 fi
-if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ]; then
+if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ]; then
     export INFERNO_WIN_JIT_CALL=${INFERNO_WIN_JIT_CALL:-0}
 fi
 if [ "$helper" != CHAIN ]; then
     export INFERNO_WIN_JIT_CHAIN=${INFERNO_WIN_JIT_CHAIN:-0}
 fi
-if [ "$helper" = LINK ] || [ "$helper" = RETLINK ]; then
+if [ "$helper" = LINK ] || [ "$helper" = RETLINK ] || [ "$helper" = MULTILINK ]; then
     export INFERNO_WIN_JIT_DIRECT=${INFERNO_WIN_JIT_DIRECT:-1}
 elif [ "$helper" != DIRECT ]; then
     export INFERNO_WIN_JIT_DIRECT=${INFERNO_WIN_JIT_DIRECT:-0}
 fi
-if [ "$helper" = RETLINK ]; then
+if [ "$helper" = RETLINK ] || [ "$helper" = MULTILINK ]; then
     export INFERNO_WIN_JIT_LINK=${INFERNO_WIN_JIT_LINK:-1}
 elif [ "$helper" != LINK ]; then
     export INFERNO_WIN_JIT_LINK=${INFERNO_WIN_JIT_LINK:-0}
 fi
-if [ "$helper" != RETLINK ]; then
+if [ "$helper" = MULTILINK ]; then
+    export INFERNO_WIN_JIT_RETLINK=${INFERNO_WIN_JIT_RETLINK:-1}
+elif [ "$helper" != RETLINK ]; then
     export INFERNO_WIN_JIT_RETLINK=${INFERNO_WIN_JIT_RETLINK:-0}
+fi
+if [ "$helper" != MULTILINK ]; then
+    export INFERNO_WIN_JIT_MULTILINK=${INFERNO_WIN_JIT_MULTILINK:-0}
 fi
 case "$helper" in
     MOVP)
@@ -88,7 +93,7 @@ case "$helper" in
         export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-3}
         export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-3}
         fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET FRAME=$INFERNO_WIN_JIT_FRAME";;
-    CHAIN|DIRECT|LINK|RETLINK)
+    CHAIN|DIRECT|LINK|RETLINK|MULTILINK)
         modevar=INFERNO_WIN_JIT_$helper
         export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
         export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-3}
@@ -99,10 +104,10 @@ case "$helper" in
         fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET FRAME=$INFERNO_WIN_JIT_FRAME CALL=$INFERNO_WIN_JIT_CALL";;
     *) echo 'unknown helper benchmark' >&2; exit 1;;
 esac
-if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ]; then
+if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ]; then
     fixed="$fixed FRAME=$INFERNO_WIN_JIT_FRAME"
 fi
-if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ]; then
+if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ]; then
     fixed="$fixed CALL=$INFERNO_WIN_JIT_CALL"
 fi
 if [ "$helper" != CHAIN ]; then
@@ -116,6 +121,9 @@ if [ "$helper" != LINK ]; then
 fi
 if [ "$helper" != RETLINK ]; then
     fixed="$fixed RETLINK=$INFERNO_WIN_JIT_RETLINK"
+fi
+if [ "$helper" != MULTILINK ]; then
+    fixed="$fixed MULTILINK=$INFERNO_WIN_JIT_MULTILINK"
 fi
 mkdir -p tmp
 sed "s/^Benchrepeats: con 0;$/Benchrepeats: con $batches;/" tests/hosted64/polyhedra-probe.b > tmp/hosted64-movp-bench.b
@@ -132,6 +140,9 @@ elif [ "$helper" = DIRECT ]; then
 elif [ "$helper" = LINK ]; then
     printf 'Modes: 0 return to C, 1 static native successor jump (both -c1)\n'
     allmodes='0 1'
+elif [ "$helper" = MULTILINK ]; then
+    printf 'Modes: 0 one native jump, 1 bounded multiple native jumps (both -c1)\n'
+    allmodes='0 1'
 elif [ "$helper" = RETLINK ]; then
     printf 'Modes: 0 static links only, 1 dynamic simple RET links (both -c1)\n'
     allmodes='0 1'
@@ -147,7 +158,7 @@ while [ "$i" -le "$reps" ]; do
         0) modes='0 1 2 3';; 1) modes='1 2 3 0';;
         2) modes='2 3 0 1';; 3) modes='3 0 1 2';;
     esac
-    if [ "$helper" = CHAIN ] || [ "$helper" = DIRECT ] || [ "$helper" = LINK ] || [ "$helper" = RETLINK ]; then
+    if [ "$helper" = CHAIN ] || [ "$helper" = DIRECT ] || [ "$helper" = LINK ] || [ "$helper" = RETLINK ] || [ "$helper" = MULTILINK ]; then
         case $((i % 2)) in 0) modes='0 1';; 1) modes='1 0';; esac
     fi
     for mode in $modes; do

@@ -135,7 +135,7 @@ if [ -n "$jitarch" ]; then
         # The cache backend is experimental; test it explicitly, and also
         # verify that the default reference path retains its old behavior.
         export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2 INFERNO_WIN_JIT_MFRAME=2
-        export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0
+        export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0 INFERNO_WIN_JIT_MULTILINK=0
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
         if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
@@ -526,10 +526,40 @@ if [ -n "$jitarch" ]; then
         retired=$(printf '%s\n' "$out" | grep -Fxc 'AMD64 JIT: JitRetTarget native ret last module reference')
         test "$retired" -gt 1
         printf '%s\n' 'HOSTED64-AMD64-JIT-RET-LINK-RETIRE PASS'
+        # Longer native sequences must preserve the same block partition.
+        for probe in link ret-link; do
+            for cache in 0 1; do
+                for chain in 0 1; do
+                    for multi in 0 1; do
+                        out=$(INFERNO_WIN_JIT_MULTILINK=$multi INFERNO_WIN_JIT_RETLINK=1 INFERNO_WIN_JIT_LINK=1 INFERNO_WIN_JIT_DIRECT=1 INFERNO_WIN_JIT_CHAIN=$chain INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_RET=2 INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-$probe-probe.dis </dev/null 2>&1)
+                        printf '%s\n' "$out" | grep -Fx "HOSTED64-JIT-$(printf '%s' "$probe" | tr '[:lower:]' '[:upper:]') PASS"
+                        counts=$(printf '%s\n' "$out" | awk '/^AMD64 JIT PROFILE [a-z]/ && NF==6 || /^AMD64 JIT BLOCKS / {print}' | sort)
+                        if [ "$multi" = 0 ]; then
+                            reference=$counts
+                            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT MULTILINK runs 0 max 0'
+                        else
+                            test "$counts" = "$reference"
+                            if [ "$probe" = link ]; then
+                                printf '%s\n' "$out" | grep -E '^AMD64 JIT MULTILINK runs [1-9][0-9]* max (1[0-5]|[2-9])$'
+                            fi
+                            printf '%s\n' 'HOSTED64-AMD64-JIT-MULTILINK-PROFILE-EQUIVALENCE PASS'
+                        fi
+                    done
+                done
+            done
+        done
+        out=$(INFERNO_WIN_JIT_MULTILINK=1 INFERNO_WIN_JIT_LINK=0 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-link-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT MULTILINK runs 0 max 0'
+        export INFERNO_WIN_JIT_MULTILINK=1
         export INFERNO_WIN_JIT_RETLINK=1
         export INFERNO_WIN_JIT_LINK=1
         export INFERNO_WIN_JIT_DIRECT=1
         export INFERNO_WIN_JIT_CHAIN=1
+        out=$(INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_RET=2 INFERNO_WIN_JIT_MCALL=2 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-ret-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-RET PASS'
+        retired=$(printf '%s\n' "$out" | grep -Fxc 'AMD64 JIT: JitRetTarget native ret last module reference')
+        test "$retired" -gt 1
+        printf '%s\n' 'HOSTED64-AMD64-JIT-MULTILINK-RETIRE PASS'
         # Qualify the application and loader tests with chaining and all helpers enabled.
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-2}
         export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-2}

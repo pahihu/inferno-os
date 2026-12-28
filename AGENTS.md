@@ -101,7 +101,7 @@
   module change. Restrict successors to complete
   nontrapping leaf suffixes with no guard/helper, validate remaining quantum
   and live frame/module bounds, reload cached suffix values normally and
-  allow at most one jump per C dispatch. Account both original blocks and
+  allow at most one jump per C dispatch by default. Account both original blocks and
   the final PC separately, never inspect link scratch after helper retirement.
   Dynamic RET linking is separately opt-in via INFERNO_WIN_JIT_RETLINK=1
   with LINK and DIRECT enabled. Only simple local RET success may enter
@@ -109,7 +109,14 @@
   range/alignment, the complete eligible suffix, remaining quantum and
   caller bounds before an indirect jump. Preserve the committed direct
   transfer on failure, never read the lookup table after any shared RET
-  helper, and keep the original two-block accounting and chain cap.
+  helper, and keep exact block accounting and chain cap.
+  INFERNO_WIN_JIT_MULTILINK=1 optionally permits longer native sequences
+  with LINK enabled. Limit every jump by remaining instruction budget and
+  remaining outer block cap; record the ordered successor indices including
+  repeated entries. Only complete nontrapping leaf suffixes may follow
+  the first entry. Never inspect a trace after a helper transfer.
+  Preserve opcode/block profile equality, final PC and quantum, and test
+  guard-page retirement with multi-linking enabled.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must
