@@ -248,7 +248,16 @@ for the raw measurements and tested revision.
   has been confirmed on Raspberry Pi 5 (Debian Trixie). Native release
   benchmark and GUI qualification are pending.
 * Windows x64: opt-in native AMD64 hybrid JIT with `-c1`; `-c0`
-  (default) remains interpreted. This is a Microsoft-x64-ABI leaf-block
+  (default) remains interpreted until final GUI qualification. With `-c1`,
+  unset tuning switches select the native-Windows benchmark winner, LinkFast:
+  CACHE, FRAMEINLINE, MFRAMEINLINE, DIRECT, LINK, RETLINK, MULTILINK,
+  TRANSFERLINK and LINKFAST = 1; MOVP, FRAME, MFRAME, CALL, MCALL, RET = 3;
+  CHAIN = 0 (each name has the `INFERNO_WIN_JIT_` prefix). Explicit
+  `0` disables the individual option; helper modes 1 and 2 remain available.
+  Use `unset` to restore the default (do not rely on an empty environment
+  value on Windows). The Microsoft-ABI Linux verification build uses the
+  same defaults; ordinary Linux and ARM64 builds are unaffected.
+  This is a Microsoft-x64-ABI leaf-block
   backend, not the Linux full-module translator. It retains Dis PCs,
   executes integer/byte/big arithmetic, branches, shifts, guarded division,
   SSE2 real arithmetic/comparisons/conversions, guarded array indexing and
@@ -267,13 +276,12 @@ for the raw measurements and tested revision.
   same native dispatch; independent suffix entries bind the helper).
   Mode `INFERNO_WIN_JIT_MOVP=3` runs MOVP natively only when a completed
   prefix shares its dispatch; standalone and independently entered
-  terminal instructions remain interpreted. The default retains interpreted
-  MOVP pending native Windows qualification and performance tuning. Module
-  frame allocation (MFRAME) is experimental with the same modes under
-  `INFERNO_WIN_JIT_MFRAME=1/2/3` (default off). Its helper resolves the three
+  terminal instructions remain interpreted. Mode 3 is the tuned default.
+  Module frame allocation (MFRAME) uses the same modes under
+  `INFERNO_WIN_JIT_MFRAME=1/2/3` (default 3). Its helper resolves the three
   operands and invokes the interpreter's existing frame allocation and stack
-  extension, including pointer-map initialization. Independently opt in
-  with `INFERNO_WIN_JIT_MFRAMEINLINE=1` (requires MFRAME enabled).
+  extension, including pointer-map initialization.
+  `INFERNO_WIN_JIT_MFRAMEINLINE=1` is the default (requires MFRAME enabled).
   The native terminal resolves nonnegative bounded link indices from
   the live module, checks the dynamic descriptor and stack space, and
   initializes maps of up to eight bytes with no C call. Negative export
@@ -283,8 +291,8 @@ for the raw measurements and tested revision.
   `native inline mframe executed` with `native mframe helper executed`;
   benchmark with `tests/hosted64/benchmark-mframe-inline.sh 5 5`.
   Module calls (MCALL)
-  are experimental with the same modes under `INFERNO_WIN_JIT_MCALL=1/2/3`
-  (default off). Its helper shares the interpreter module-call implementation,
+  use the same modes under `INFERNO_WIN_JIT_MCALL=1/2/3`
+  (default 3). Its helper shares the interpreter module-call implementation,
   including builtin calls and scheduler handoff. The distinct transferred
   exit preserves the callee PC, frame and module state, or restored caller
   state after a builtin. Fused entries debit their actual completed prefix
@@ -292,19 +300,19 @@ for the raw measurements and tested revision.
   scheduler quantum. The ordinary VM loop charges the call itself.
   Independent suffixes use their own prefix length; short quanta and guard
   fallback do not precharge. Native RET
-  is experimental with `INFERNO_WIN_JIT_RET=1/2/3` (default off), using
+  uses `INFERNO_WIN_JIT_RET=1/2/3` (default 3), using
   the same prefix debit and transferring exit. The shared interpreter
   return routine cleans managed references, reclaims stack extensions
   and restores the caller's module/frame/PC. Root frame returns stay
   interpreted for process termination. The source module may be destroyed
   by RET: its opcode snapshot and pre-return diagnostic reporting avoid
-  accessing freed text or JIT metadata. Local FRAME is experimental under
-  `INFERNO_WIN_JIT_FRAME=1/2/3` (default off): resolve the type-index
+  accessing freed text or JIT metadata. Local FRAME uses
+  `INFERNO_WIN_JIT_FRAME=1/2/3` (default 3): resolve the type-index
   and raw destination slots, then tail-jump to the shared interpreter
   allocator, preserving pointer-map initialization and stack extension.
   FRAME does not transfer control or precharge the scheduler quantum.
-  With FRAME enabled, opt in to inline allocation using
-  `INFERNO_WIN_JIT_FRAMEINLINE=1` (default off). Immediate type indices
+  With FRAME enabled, inline allocation uses
+  `INFERNO_WIN_JIT_FRAMEINLINE=1` (default on). Immediate type indices
   with small pointer maps generate a native terminal that checks the
   stack limit, advances SP, initializes the header and managed pointer
   slots, and writes the raw frame pointer. Large/dynamic descriptors
@@ -313,8 +321,8 @@ for the raw measurements and tested revision.
   successor. The `native inline frame executed` and
   `native frame helper executed` diagnostics distinguish the two paths. Compare them with
   `tests/hosted64/benchmark-frame-inline.sh 5 5`.
-  Local CALL is independently experimental under
-  `INFERNO_WIN_JIT_CALL=1/2/3` (default off). Its helper links the caller
+  Local CALL uses
+  `INFERNO_WIN_JIT_CALL=1/2/3` (default 3). Its helper links the caller
   and switches FP/PC using the shared interpreter call routine. Only
   loader-relocated immediate targets within the same module are eligible;
   the frame operand is guarded before the transferring prefix debit.
@@ -327,8 +335,8 @@ for the raw measurements and tested revision.
   native entry or a compiled domain. It reacquires the live module and
   PC after every helper, including a RET that reclaimed its source.
   The C chain does not itself generate native-to-native jumps or host stack frames.
-  Direct local transfers are separately opt-in via `INFERNO_WIN_JIT_DIRECT=1`
-  (default off), and respect the existing CALL and RET modes. CALL links
+  Direct local transfers use `INFERNO_WIN_JIT_DIRECT=1`
+  (default on), and respect the existing CALL and RET modes. CALL links
   the new frame and updates FP/PC without entering C. RET restores FP/SP/PC
   directly only for a non-root, ordinary local frame with an empty pointer
   map. Extended frames, managed references and module returns take the
@@ -336,15 +344,15 @@ for the raw measurements and tested revision.
   `-c3`, distinct direct CALL/RET execution evidence distinguishes the
   fast path from the cleanup helper. The direct transfer flag alone does not link generated
   blocks; it works with or without the C dispatcher chain.
-  Static native successor linking is independently opt-in via
-  `INFERNO_WIN_JIT_LINK=1` (default off). Branches, ordinary fallthroughs
+  Static native successor linking uses
+  `INFERNO_WIN_JIT_LINK=1` (default on). Branches, ordinary fallthroughs
   and direct local CALL can jump to a complete, nontrapping same-module
   successor. The link checks its quantum and live frame/module bounds;
-  cache suffix stubs remain independent. By default one native jump per dispatch is
+  cache suffix stubs remain independent. With MULTILINK disabled, one native jump per dispatch is
   allowed. Guarded, FP-trapping and helper-ending successors stay in the
   existing dispatcher. Rel32 links are resolved
   before RX publication and cannot outlive or cross their module.
-  Dynamic local RET linking is separately opt-in via
+  Dynamic local RET linking defaults to
   `INFERNO_WIN_JIT_RETLINK=1` (requires LINK=1, DIRECT=1 and an enabled
   RET mode). Simple RET success can resolve its actual caller PC through
   a compact, read-only per-module lookup table published with native code.
@@ -353,17 +361,17 @@ for the raw measurements and tested revision.
   targets, root/process returns, extended frames and cleanup/module
   returns retain the existing paths. The RETLINK row counts actual dynamic
   return jumps (a subset of LINK).
-  Experimental bounded native multi-linking is enabled with
-  `INFERNO_WIN_JIT_MULTILINK=1` (requires LINK=1, default off). Up to
+  Bounded native multi-linking uses
+  `INFERNO_WIN_JIT_MULTILINK=1` (requires LINK=1, default on). Up to
   15 consecutive native successor jumps share one native invocation,
   limited also by the remaining quantum and the outer 16-block chain cap.
-  A direct CALL or simple local RET may start the sequence; by default
+  A direct CALL or simple local RET may start the sequence; without TRANSFERLINK,
   subsequent entries must be complete nontrapping leaf suffixes. Every successful
   jump records its entry for exact per-block profiling and final PC
   reconstruction; helpers and potentially retiring successors remain
   dispatcher boundaries. The `-c3` MULTILINK row reports runs with two
   or more jumps and the maximum number of jumps in such a run.
-  Opt-in `INFERNO_WIN_JIT_TRANSFERLINK=1` (requires LINK, MULTILINK and
+  Default `INFERNO_WIN_JIT_TRANSFERLINK=1` (requires LINK, MULTILINK and
   DIRECT) allows direct CALL and simple RET as intermediate successors.
   CALL must have a direct frame/module slot and any fused prefix must be
   nontrapping. RET successors additionally require RETLINK=1; their
@@ -375,7 +383,7 @@ for the raw measurements and tested revision.
   debits its own exact prefix; the dispatcher accounts the remainder.
   The TRANSFERLINK profiling row counts completed linked CALL/RET
   successors, excluding deferred entries and partial prefixes.
-  Opt-in `INFERNO_WIN_JIT_LINKFAST=1` uses reduced accounting for
+  Default `INFERNO_WIN_JIT_LINKFAST=1` uses reduced accounting for
   successful native links in unprofiled `-c1` execution. Ordered exit
   traces, final PC and quantum remain identical; failed guards, deferred
   returns and `-c2`/`-c3` use the original accounting path.
@@ -393,15 +401,15 @@ for the raw measurements and tested revision.
   terminals; the MCALL, RET, FRAME and CALL rows count their fused terminals. The CHAIN row counts multi-block runs, successful links to successor
   entries and links after FRAME/MFRAME/CALL/MCALL/RET, without changing
   the per-opcode dispatch histogram. Profiling is not suitable for timing runs.
-  Experimental register reuse is opt-in via `INFERNO_WIN_JIT_CACHE=1`;
-  the verified fused backend remains the default. Direct full-width scalar
+  Register reuse defaults to `INFERNO_WIN_JIT_CACHE=1`; set 0 for
+  the original fused backend. Direct full-width scalar
   and SSE2 chains reuse their preceding result;
   suffix entry stubs reload it from memory. Only adjacent nontrapping
   integer overwrites may remove redundant stores; FP stores remain
   visible for precise exceptions. Compact single-instruction entries
   cover otherwise short scheduler quanta. Run
   `tests/hosted64/profile.sh` (headless AMD64 hybrid) for application
-  dependency profiles (cache enabled by default), including Polyhedra, Tk and
+  dependency profiles (LinkFast defaults unless overridden), including Polyhedra, Tk and
   in-Dis Limbo compilation. Compare all four MOVP modes with
   `tests/hosted64/benchmark-movp.sh 5 5`: warmed Polyhedra scans, native
   scalar JIT enabled throughout, measured inside Dis without profiling. Run
@@ -437,9 +445,16 @@ for the raw measurements and tested revision.
   samples are retried up to twice, and valid rows are printed immediately.
   An optional third argument selects profiles,
   e.g. `"interp reference inline multi transfer linkfast"`.
-  Linux requires the Microsoft-ABI verification build. Select Windows
-  defaults only after native measurements and smoke/GUI regression;
-  the new accounting path remains opt-in.
+  Linux requires the Microsoft-ABI verification build. The optional
+  `default` profile unsets all tuning variables; compare it with explicit
+  LinkFast using `tests/hosted64/benchmark-tune.sh 5 5 "interp default linkfast"`.
+  Native Windows sweep (AMD Family 25 Model 80, five runs, 2026-12-28):
+  LinkFast medians versus interpreter were 125/1375 ms (scalar), 328/906
+  (real), 234/1297 (mixed), 219/1469 (local calls), 172/234 (module calls)
+  and 1750/1859 (Polyhedra). All 360 samples passed checksums. LinkFast
+  had the best equal-weight geometric mean speedup (3.43x); fused3 was
+  faster on Polyhedra (1547 ms). Final native Windows smoke and interactive
+  GUI qualification are still required before changing the startup mode.
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

@@ -77,8 +77,8 @@ static uchar occupied[JitSlots];
 static usize slotsize = JitSlot;
 static int nslots = JitSlots;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-/* Keep the verified fused backend as default until the experimental code
- * selection has a reproducible gain on native Windows. Read once per VM. */
+/* Native Windows tuning selected the LinkFast profile. Read once per VM;
+ * AMD64_HYBRID_TEST deliberately exercises the identical configuration. */
 static int jitoptimize, jitdirect, jitlink, jitretlink, jitmulti, jittransferlink;
 static int jitlinkfast;
 static uvlong jitlinks, jitretlinks, jitmultiruns, jittransferlinks;
@@ -89,11 +89,35 @@ static int jitmanaged, jitmframes, jitmcalls, jitrets, jitframes, jitcalls;
 static int jitframeinline, jitmframeinline;
 
 static int
-jithelpermode(char *name)
+jithelpermode(char *name, int def)
 {
 	char *opt = getenv(name);
-	return opt == nil ? 0 : strcmp(opt, "1") == 0 ? 1 :
+	return opt == nil ? def : strcmp(opt, "1") == 0 ? 1 :
 		strcmp(opt, "2") == 0 ? 2 : strcmp(opt, "3") == 0 ? 3 : 0;
+}
+
+/* Only absence selects the default. Explicit zero and invalid values
+ * still disable the corresponding option, as in the experimental backend. */
+static void
+jitreadconfig(void)
+{
+	jitoptimize = jithelpermode("INFERNO_WIN_JIT_CACHE", 1) == 1;
+	jitdirect = jithelpermode("INFERNO_WIN_JIT_DIRECT", 1) == 1;
+	jitlink = jithelpermode("INFERNO_WIN_JIT_LINK", 1) == 1;
+	jitretlink = jithelpermode("INFERNO_WIN_JIT_RETLINK", 1) == 1;
+	jitmulti = jitlink && jithelpermode("INFERNO_WIN_JIT_MULTILINK", 1) == 1;
+	jittransferlink = jitmulti && jitdirect &&
+		jithelpermode("INFERNO_WIN_JIT_TRANSFERLINK", 1) == 1;
+	jitlinkfast = jithelpermode("INFERNO_WIN_JIT_LINKFAST", 1) == 1;
+	hostjitchainmode = jithelpermode("INFERNO_WIN_JIT_CHAIN", 0) == 1;
+	jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP", 3);
+	jitframes = jithelpermode("INFERNO_WIN_JIT_FRAME", 3);
+	jitframeinline = jithelpermode("INFERNO_WIN_JIT_FRAMEINLINE", 1) == 1;
+	jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME", 3);
+	jitmframeinline = jithelpermode("INFERNO_WIN_JIT_MFRAMEINLINE", 1) == 1;
+	jitcalls = jithelpermode("INFERNO_WIN_JIT_CALL", 3);
+	jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL", 3);
+	jitrets = jithelpermode("INFERNO_WIN_JIT_RET", 3);
 }
 
 static int
@@ -119,27 +143,7 @@ hostjitinit(void)
 	if(arena != nil)
 		return 1;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	{
-		char *opt = getenv("INFERNO_WIN_JIT_CACHE");
-		jitoptimize = opt != nil && strcmp(opt, "1") == 0;
-		jitdirect = jithelpermode("INFERNO_WIN_JIT_DIRECT") == 1;
-		jitlink = jithelpermode("INFERNO_WIN_JIT_LINK") == 1;
-		jitretlink = jithelpermode("INFERNO_WIN_JIT_RETLINK") == 1;
-		jitmulti = jitlink && jithelpermode("INFERNO_WIN_JIT_MULTILINK") == 1;
-		jittransferlink = jitmulti && jitdirect &&
-			jithelpermode("INFERNO_WIN_JIT_TRANSFERLINK") == 1;
-		jitlinkfast = jithelpermode("INFERNO_WIN_JIT_LINKFAST") == 1;
-		hostjitchainmode = jithelpermode("INFERNO_WIN_JIT_CHAIN") == 1;
-		/* Helpers remain experimental pending native Windows tests. */
-		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
-		jitframes = jithelpermode("INFERNO_WIN_JIT_FRAME");
-		jitframeinline = jithelpermode("INFERNO_WIN_JIT_FRAMEINLINE") == 1;
-		jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME");
-		jitmframeinline = jithelpermode("INFERNO_WIN_JIT_MFRAMEINLINE") == 1;
-		jitcalls = jithelpermode("INFERNO_WIN_JIT_CALL");
-		jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL");
-		jitrets = jithelpermode("INFERNO_WIN_JIT_RET");
-	}
+	jitreadconfig();
 #endif
 #ifdef NT_AMD64
 	pagesize = winjitpagesize();

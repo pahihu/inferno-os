@@ -22,7 +22,7 @@ case "$reps" in 3|5|7|9) ;; *) echo "Invalid run count" >&2; exit 1;; esac
 case "$batches" in 1|5|10|20) ;; *) echo "Invalid batch count" >&2; exit 1;; esac
 seen=' '
 for p in $profiles; do
-    case "$p" in interp|reference|cache|fused2|fused3|inline|chain|direct|link|multi|transfer|linkfast) ;; *) echo "Unknown profile $p" >&2; exit 1;; esac
+    case "$p" in interp|reference|cache|fused2|fused3|inline|chain|direct|link|multi|transfer|linkfast|default) ;; *) echo "Unknown profile $p" >&2; exit 1;; esac
     case "$seen" in *" $p "*) echo "Duplicate profile $p" >&2; exit 1;; esac
     seen="$seen$p "
 done
@@ -47,6 +47,11 @@ sed "s/^Benchrepeats: con 0;$/Benchrepeats: con $scans;/" tests/hosted64/polyhed
 configure()
 {
     mode=1
+    if [ "$1" = default ]; then
+        unset INFERNO_WIN_JIT_CACHE INFERNO_WIN_JIT_MOVP INFERNO_WIN_JIT_FRAME INFERNO_WIN_JIT_MFRAME INFERNO_WIN_JIT_CALL INFERNO_WIN_JIT_MCALL INFERNO_WIN_JIT_RET
+        unset INFERNO_WIN_JIT_FRAMEINLINE INFERNO_WIN_JIT_MFRAMEINLINE INFERNO_WIN_JIT_CHAIN INFERNO_WIN_JIT_DIRECT INFERNO_WIN_JIT_LINK INFERNO_WIN_JIT_RETLINK INFERNO_WIN_JIT_MULTILINK INFERNO_WIN_JIT_TRANSFERLINK INFERNO_WIN_JIT_LINKFAST
+        return
+    fi
     export INFERNO_WIN_JIT_CACHE=0 INFERNO_WIN_JIT_MOVP=0 INFERNO_WIN_JIT_FRAME=0 INFERNO_WIN_JIT_MFRAME=0 INFERNO_WIN_JIT_CALL=0 INFERNO_WIN_JIT_MCALL=0 INFERNO_WIN_JIT_RET=0
     export INFERNO_WIN_JIT_FRAMEINLINE=0 INFERNO_WIN_JIT_MFRAMEINLINE=0 INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0 INFERNO_WIN_JIT_MULTILINK=0 INFERNO_WIN_JIT_TRANSFERLINK=0 INFERNO_WIN_JIT_LINKFAST=0
     case "$1" in interp) mode=0; return;; reference) return;; esac
@@ -74,7 +79,11 @@ printf '%s\n' "${PROCESSOR_IDENTIFIER:-}"
 for p in $profiles; do
     configure "$p"
     printf 'profile %s -c%s\n' "$p" "$mode"
-    env | grep '^INFERNO_WIN_JIT_' | sort
+    if [ "$p" = default ]; then
+        printf '%s\n' 'All JIT tuning switches unset (compiled-in defaults)'
+    else
+        env | grep '^INFERNO_WIN_JIT_' | sort
+    fi
 done
 # Rotate starting profile each round; reverse alternating rounds.
 printf 'profile run workload ms checksum\n'

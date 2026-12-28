@@ -26,6 +26,14 @@ case "${INFERNO_SMOKE_EMU:-emu}" in
     *) echo "invalid INFERNO_SMOKE_EMU" >&2; exit 1;;
 esac
 unset EMU
+# Keep the qualification independent of the calling environment. In
+# particular, unset means the production LinkFast configuration.
+clearwinjit()
+{
+    unset INFERNO_WIN_JIT_CACHE INFERNO_WIN_JIT_MOVP INFERNO_WIN_JIT_FRAME INFERNO_WIN_JIT_MFRAME INFERNO_WIN_JIT_CALL INFERNO_WIN_JIT_MCALL INFERNO_WIN_JIT_RET
+    unset INFERNO_WIN_JIT_FRAMEINLINE INFERNO_WIN_JIT_MFRAMEINLINE INFERNO_WIN_JIT_CHAIN INFERNO_WIN_JIT_DIRECT INFERNO_WIN_JIT_LINK INFERNO_WIN_JIT_RETLINK INFERNO_WIN_JIT_MULTILINK INFERNO_WIN_JIT_TRANSFERLINK INFERNO_WIN_JIT_LINKFAST
+}
+clearwinjit
 mkdir -p tmp
 if [ "$(uname -s)" = Linux ] && [ -f emu/port/devpointer.c ]; then
     cc -std=gnu11 -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -41,6 +49,7 @@ if [ "$platform" = Linux/amd64 ]; then
     printf "%s\n" "HOSTED64-DAS-AMD64 PASS"
     cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
         tests/hosted64/jit-ret-lifetime.c -o "$ROOT/tmp/hosted64-jit-ret-lifetime"
+    "$ROOT/tmp/hosted64-jit-ret-lifetime" --config
     INFERNO_WIN_JIT_LINKFAST=0 INFERNO_WIN_JIT_DIRECT=0 "$ROOT/tmp/hosted64-jit-ret-lifetime"
     INFERNO_WIN_JIT_LINKFAST=0 INFERNO_WIN_JIT_DIRECT=1 "$ROOT/tmp/hosted64-jit-ret-lifetime"
     INFERNO_WIN_JIT_LINKFAST=1 INFERNO_WIN_JIT_DIRECT=1 "$ROOT/tmp/hosted64-jit-ret-lifetime"
@@ -133,8 +142,9 @@ case "$platform" in
 esac
 if [ -n "$jitarch" ]; then
     if [ "$jitarch" = AMD64 ]; then
-        # The cache backend is experimental; test it explicitly, and also
-        # verify that the default reference path retains its old behavior.
+        # Keep the existing individual-option matrix on its original
+        # explicit reference settings; defaults are tested separately below.
+        export INFERNO_WIN_JIT_FRAME=0 INFERNO_WIN_JIT_CALL=0 INFERNO_WIN_JIT_MCALL=0 INFERNO_WIN_JIT_RET=0
         export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2 INFERNO_WIN_JIT_MFRAME=2
         export INFERNO_WIN_JIT_FRAMEINLINE=0 INFERNO_WIN_JIT_MFRAMEINLINE=0
         export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0 INFERNO_WIN_JIT_MULTILINK=0 INFERNO_WIN_JIT_TRANSFERLINK=0 INFERNO_WIN_JIT_LINKFAST=0
@@ -211,14 +221,14 @@ if [ -n "$jitarch" ]; then
                 fi
             done
         done
-        out=$(INFERNO_WIN_JIT_MOVP= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-movp-probe.dis </dev/null 2>&1)
+        out=$(INFERNO_WIN_JIT_MOVP=0 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-movp-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MOVP PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE movp [1-9][0-9]* 0$'
         if printf '%s\n' "$out" | grep -q 'native movp helper executed'; then
             echo 'MOVP helper unexpectedly active with opt-out' >&2
             exit 1
         fi
-        printf '%s\n' 'HOSTED64-AMD64-JIT-MOVP-DEFAULT-OFF PASS'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-MOVP-OPT-OUT PASS'
         "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-mframe-target.dis" tests/hosted64/jit-mframe-target.b
         "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-mframe-probe.dis" tests/hosted64/jit-mframe-probe.b
         out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-mframe-probe.dis </dev/null)
@@ -245,10 +255,10 @@ if [ -n "$jitarch" ]; then
                 fi
             done
         done
-        out=$(INFERNO_WIN_JIT_MFRAME= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-mframe-probe.dis </dev/null 2>&1)
+        out=$(INFERNO_WIN_JIT_MFRAME=0 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-mframe-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MFRAME PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE mframe [1-9][0-9]* 0$'
-        printf '%s\n' 'HOSTED64-AMD64-JIT-MFRAME-DEFAULT-OFF PASS'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-MFRAME-OPT-OUT PASS'
         for mode in 1 2 3; do
             for cache in 0 1; do
                 for inline in 0 1; do
@@ -295,10 +305,10 @@ if [ -n "$jitarch" ]; then
                 done
             done
         done
-        out=$(INFERNO_WIN_JIT_MCALL= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-mcall-probe.dis </dev/null 2>&1)
+        out=$(INFERNO_WIN_JIT_MCALL=0 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-mcall-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MCALL PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE mcall [1-9][0-9]* 0$'
-        printf '%s\n' 'HOSTED64-AMD64-JIT-MCALL-DEFAULT-OFF PASS'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-MCALL-OPT-OUT PASS'
         "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-ret-target.dis" tests/hosted64/jit-ret-target.b
         "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-ret-probe.dis" tests/hosted64/jit-ret-probe.b
         out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-ret-probe.dis </dev/null)
@@ -333,10 +343,10 @@ if [ -n "$jitarch" ]; then
                 done
             done
         done
-        out=$(INFERNO_WIN_JIT_RET= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-ret-probe.dis </dev/null 2>&1)
+        out=$(INFERNO_WIN_JIT_RET=0 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-ret-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-RET PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE ret [1-9][0-9]* 0$'
-        printf '%s\n' 'HOSTED64-AMD64-JIT-RET-DEFAULT-OFF PASS'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-RET-OPT-OUT PASS'
         "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-frame-probe.dis" tests/hosted64/jit-frame-probe.b
         out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-frame-probe.dis </dev/null)
         test "$out" = "HOSTED64-JIT-FRAME PASS"
@@ -364,10 +374,10 @@ if [ -n "$jitarch" ]; then
                 done
             done
         done
-        out=$(INFERNO_WIN_JIT_FRAME= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-frame-probe.dis </dev/null 2>&1)
+        out=$(INFERNO_WIN_JIT_FRAME=0 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-frame-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-FRAME PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE frame [1-9][0-9]* 0$'
-        printf '%s\n' 'HOSTED64-AMD64-JIT-FRAME-DEFAULT-OFF PASS'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-FRAME-OPT-OUT PASS'
         # Inline allocation must execute both its native fast path and the
         # shared extension path, with identical total Dis opcode counts.
         for mode in 1 2 3; do
@@ -417,10 +427,10 @@ if [ -n "$jitarch" ]; then
                 done
             done
         done
-        out=$(INFERNO_WIN_JIT_CALL= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-call-probe.dis </dev/null 2>&1)
+        out=$(INFERNO_WIN_JIT_CALL=0 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-call-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-CALL PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE call [1-9][0-9]* 0$'
-        printf '%s\n' 'HOSTED64-AMD64-JIT-CALL-DEFAULT-OFF PASS'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-CALL-OPT-OUT PASS'
         # Chaining must leave individual helper switches independent. Compare
         # the same deterministic local probe with and without the chain;
         # also exercise concurrent calls and repeated last-reference RET.
@@ -456,7 +466,7 @@ if [ -n "$jitarch" ]; then
             done
         done
         # Unset/invalid modes retain the ordinary dispatcher.
-        out=$(INFERNO_WIN_JIT_CHAIN= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-frame-probe.dis </dev/null 2>&1)
+        out=$(INFERNO_WIN_JIT_CHAIN=0 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-frame-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'AMD64 JIT CHAIN runs 0 links 0 frame 0 mframe 0 call 0 mcall 0 ret 0'
         printf '%s\n' 'HOSTED64-AMD64-JIT-CHAIN-DEFAULT-OFF PASS'
         # Direct local transfers must match the helper-only reference, even
@@ -649,11 +659,11 @@ if [ -n "$jitarch" ]; then
         out=$(INFERNO_WIN_JIT_LINKFAST=1 INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_RET=2 INFERNO_WIN_JIT_MCALL=2 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-jit-ret-probe.dis </dev/null)
         test "$out" = 'HOSTED64-JIT-RET PASS'
         printf '%s\n' 'HOSTED64-AMD64-JIT-LINKFAST PASS'
-        # Qualify the application and loader tests with chaining and all helpers enabled.
-        export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-2}
-        export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-2}
-        export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-2}
-        export INFERNO_WIN_JIT_CALL=${INFERNO_WIN_JIT_CALL:-2}
+        # Explicitly qualify the combined mode-2 configuration.
+        export INFERNO_WIN_JIT_MCALL=2
+        export INFERNO_WIN_JIT_RET=2
+        export INFERNO_WIN_JIT_FRAME=2
+        export INFERNO_WIN_JIT_CALL=2
         out=$("$emu" -r "$ROOT" -c1 /dis/sh.dis -c 'echo HOSTED64-WIN-AMD64-MCALL-STARTUP' </dev/null)
         test "$out" = "HOSTED64-WIN-AMD64-MCALL-STARTUP"
         printf '%s\n' "$out"
@@ -673,6 +683,27 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' "$out" | grep -E '^BENCH real [0-9]+ 4091$'
         printf '%s\n' "$out" | grep -E '^BENCH mixed [0-9]+ 152384$'
         printf '%s\n' 'HOSTED64-AMD64-JIT-CACHE PASS'
+        # Validate the production default, not just a collection of
+        # explicit options. Compare the deterministic transfer-link
+        # profile with the exact native-Windows benchmark winner.
+        clearwinjit
+        out=$("$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-transferlink-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-TRANSFERLINK PASS'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT TRANSFERLINK successors [1-9][0-9]*$'
+        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT CHAIN runs 0 links 0 frame 0 mframe 0 call 0 mcall 0 ret 0'
+        reference=$(printf '%s\n' "$out" | grep -E '^AMD64 JIT (PROFILE|BLOCKS|LINK|RETLINK|MULTILINK|TRANSFERLINK|CHAIN) ' | sort)
+        out=$(INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=3 INFERNO_WIN_JIT_FRAME=3 INFERNO_WIN_JIT_MFRAME=3 INFERNO_WIN_JIT_CALL=3 INFERNO_WIN_JIT_MCALL=3 INFERNO_WIN_JIT_RET=3 INFERNO_WIN_JIT_FRAMEINLINE=1 INFERNO_WIN_JIT_MFRAMEINLINE=1 INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=1 INFERNO_WIN_JIT_LINK=1 INFERNO_WIN_JIT_RETLINK=1 INFERNO_WIN_JIT_MULTILINK=1 INFERNO_WIN_JIT_TRANSFERLINK=1 INFERNO_WIN_JIT_LINKFAST=1 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-transferlink-probe.dis </dev/null 2>&1)
+        test "$reference" = "$(printf '%s\n' "$out" | grep -E '^AMD64 JIT (PROFILE|BLOCKS|LINK|RETLINK|MULTILINK|TRANSFERLINK|CHAIN) ' | sort)"
+        printf '%s\n' 'HOSTED64-AMD64-JIT-DEFAULT-PROFILE-EQUIVALENCE PASS'
+        for probe in movp frame mframe call mcall ret direct link ret-link transferlink array address; do
+            ref=$("$emu" -r "$ROOT" -c0 -d "/tmp/hosted64-jit-$probe-probe.dis" </dev/null)
+            out=$("$emu" -r "$ROOT" -c1 -d "/tmp/hosted64-jit-$probe-probe.dis" </dev/null)
+            test "$out" = "$ref"
+            printf '%s\n' "$out" | grep -E '^HOSTED64-JIT-.* PASS$'
+        done
+        printf '%s\n' 'HOSTED64-AMD64-JIT-DEFAULT-RUNTIME PASS'
+        # Leave flags unset for the remaining runtime, loading, FP and
+        # application/Tk regressions.
     fi
     if [ "$platform" = Nt/amd64 ]; then
         "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-win-fp-env.dis" tests/hosted64/jit-win-fp-env.b

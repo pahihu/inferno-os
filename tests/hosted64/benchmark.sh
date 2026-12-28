@@ -33,7 +33,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 printf 'Inferno hosted64 benchmark: %s\n' "$platform"
 if [ "$platform" = Nt/amd64 ] || [ "${INFERNO_TEST_WIN_AMD64_JIT:-0}" = 1 ]; then
-    printf 'Experimental AMD64 cache: %s\n' "${INFERNO_WIN_JIT_CACHE:-0}"
+    printf 'AMD64 cache: %s\n' "${INFERNO_WIN_JIT_CACHE-1}"
+    printf '%s\n' 'Unspecified AMD64 tuning switches use the compiled-in LinkFast defaults.'
+    env | grep '^INFERNO_WIN_JIT_' | sort || :
 fi
 uname -a
 if [ "$platform" = MacOSX/arm64 ]; then

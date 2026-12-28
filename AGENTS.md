@@ -30,7 +30,14 @@
   including debugger, memory profiler, allocator tags and Tk event tokens.
 - Preserve the original 32-bit memory-device record format; use memstate64,
   memsum64, memevent64, and memprof64 for full-width host addresses.
-- Windows x64 uses the hybrid AMD64 JIT, opt-in with -c1. The native
+- Windows x64 uses the hybrid AMD64 JIT, opt-in with -c1.
+  The native Windows benchmark selected LinkFast defaults: CACHE,
+  FRAMEINLINE, MFRAMEINLINE, DIRECT, LINK, RETLINK, MULTILINK,
+  TRANSFERLINK, LINKFAST=1; MOVP, FRAME, MFRAME, CALL, MCALL, RET=3;
+  CHAIN=0. Individual explicit zero/mode overrides remain supported;
+  absence restores the default. AMD64_HYBRID_TEST uses the same configuration.
+  Keep startup interpreted until native Windows smoke and GUI qualification.
+  The native
   Microsoft ABI leaf blocks must not call C, touch the host stack or use
   nonvolatile registers. Standalone MOVP helper entries may tail-jump to
   the ABI-compatible runtime helper using the caller's existing return
@@ -39,16 +46,16 @@
   or guarded instructions, but must bind their helper address independently
   of R8 and cannot resume in generated code. Resolve and guard both slots
   before entering the helper and publish the exact post-instruction PC. Use the interpreter's shared
-  retain/mark/store/release operation. Keep the helper opt-in via
+  retain/mark/store/release operation. Configure the helper via
   INFERNO_WIN_JIT_MOVP=1 (standalone), 2 (fused terminal), or 3 (fused-only,
-  independent MOVP entries interpreted) pending native Windows measurements.
+  independent MOVP entries interpreted, default).
   MFRAME may use a standalone or fused terminal helper (INFERNO_WIN_JIT_MFRAME
-  modes 1/2/3, default off). Resolve all operand slots and publish R.PC before
+  modes 1/2/3, default 3). Resolve all operand slots and publish R.PC before
   allocation; preserve the exact signed immediate/aliased index semantics.
   Reconstruct R.s/d/m and invoke the shared frame allocator; never infer or
   allocate a frame as a managed heap reference. An MFRAME terminal may change SP/TS/EX
   through extend(), but must not transfer FP/MP/M/PC.
-  INFERNO_WIN_JIT_MFRAMEINLINE=1 (requires MFRAME mode 1/2/3, default off)
+  INFERNO_WIN_JIT_MFRAMEINLINE=1 (requires MFRAME mode 1/2/3, default on)
   resolves the descriptor from the live module and the interpreter's
   signed int conversion of W(m). Only the counted nonnegative link table
   is inlined; negative ext indices and unsupported descriptors use the
@@ -57,8 +64,8 @@
   bits, last root, size, stack carry and strict TS limit before SP/frame
   writes. Never cache a foreign descriptor or transfer FP/MP/M/PC, debit
   jitprefix, or enter as a linked successor. Preserve the helper ABI and
-  distinguish actual inline and helper execution. MCALL is opt-in via
-  INFERNO_WIN_JIT_MCALL=1/2/3 (standalone/fused/fused-only, default off).
+  distinguish actual inline and helper execution. MCALL uses
+  INFERNO_WIN_JIT_MCALL=1/2/3 (standalone/fused/fused-only, default 3).
   Use the same slot/checkpoint protocol and shared interpreter call
   implementation. R9 addresses REG; the per-dispatch jitprefix is set
   from the actual suffix length. Debit that count only after all MCALL
@@ -68,7 +75,7 @@
   text and leaves only the ordinary one-instruction loop decrement.
   Never read stale jitprefix after a helper or scheduler handoff.
   RET uses the same standalone/fused/fused-only modes under
-  INFERNO_WIN_JIT_RET=1/2/3 (default off). Canonical operand-free RET
+  INFERNO_WIN_JIT_RET=1/2/3 (default 3). Canonical operand-free RET
   guards the root frame's nil caller before debiting its prefix. Keep
   root process exit and final profile flush interpreted. Use the shared
   return routine for freeptrs/unextend and module release: the last
@@ -78,7 +85,7 @@
   module or its entry table on a successful RET exit. Keep the
   Linux guard-page dispatcher regression and real repeated-last-reference
   return probe passing.
-  Local FRAME is opt-in via INFERNO_WIN_JIT_FRAME=1/2/3 (default off).
+  Local FRAME uses INFERNO_WIN_JIT_FRAME=1/2/3 (default 3).
   Resolve the full-width type-index slot and raw destination before entering
   the ABI tail helper. Reconstruct the canonical AXNON decoder state and
   reuse frame() including initmem and extend. FRAME is not a transfer:
@@ -90,8 +97,8 @@
   stack extension. Initialize exactly the pointer map to H and set t/mr,
   preserve caller links and scalar slots, and publish canonical decoder
   state. Never run this terminal as a linked successor or debit jitprefix.
-  Keep separate fast-path and helper execution evidence. Local CALL is independently
-  opt-in under INFERNO_WIN_JIT_CALL=1/2/3 (default off). Accept canonical
+  Keep separate fast-path and helper execution evidence. Local CALL uses
+  INFERNO_WIN_JIT_CALL=1/2/3 (default 3). Accept canonical
   AXNON and relocated immediate targets within the current Dis text only.
   Guard the raw source slot and frame value, then debit the exact suffix
   prefix and tail-jump to shared call(); preserve its FP/PC transfer and
@@ -106,7 +113,7 @@
   retain source module/entry pointers across RET or helper handoff.
   Preserve each block's opcode snapshot, precise PC and profiling semantics.
   Require profile equivalence and guard-page retirement/resume tests.
-  Direct local transfers are opt-in via INFERNO_WIN_JIT_DIRECT=1 and
+  Direct local transfers default to INFERNO_WIN_JIT_DIRECT=1 and
   respect existing CALL/RET mode selection. Direct CALL must preserve
   canonical operand slots and caller link; direct RET is limited to
   ordinary non-root local frames with non-nil t, zero np and nil mr.
@@ -114,28 +121,28 @@
   Distinguish direct-transfer exits from helper exits so only the latter
   may have revoked source metadata. Keep precise PC, suffix, quantum,
   guard, profile, cleanup and guard-page retirement tests passing.
-  Static successor linking is opt-in via INFERNO_WIN_JIT_LINK=1. Resolve
+  Static successor linking defaults to INFERNO_WIN_JIT_LINK=1. Resolve
   same-module rel32 links before RX publication; never link across a helper,
   module change. Restrict successors to complete
   nontrapping leaf suffixes with no guard/helper, validate remaining quantum
   and live frame/module bounds, reload cached suffix values normally and
-  allow at most one jump per C dispatch by default. Account both original blocks and
+  allow at most one jump per C dispatch with MULTILINK disabled. Account both original blocks and
   the final PC separately, never inspect link scratch after helper retirement.
-  Dynamic RET linking is separately opt-in via INFERNO_WIN_JIT_RETLINK=1
+  Dynamic RET linking defaults to INFERNO_WIN_JIT_RETLINK=1
   with LINK and DIRECT enabled. Only simple local RET success may enter
   the immutable per-module return lookup stub. Validate full-width LR
   range/alignment, the complete eligible suffix, remaining quantum and
   caller bounds before an indirect jump. Preserve the committed direct
   transfer on failure, never read the lookup table after any shared RET
   helper, and keep exact block accounting and chain cap.
-  INFERNO_WIN_JIT_MULTILINK=1 optionally permits longer native sequences
+  INFERNO_WIN_JIT_MULTILINK=1 (default) permits longer native sequences
   with LINK enabled. Limit every jump by remaining instruction budget and
   remaining outer block cap; record the ordered successor indices including
-  repeated entries. By default only complete nontrapping leaf suffixes may follow
+  repeated entries. Without TRANSFERLINK only complete nontrapping leaf suffixes may follow
   the first entry. Never inspect a trace after a helper transfer.
   Preserve opcode/block profile equality, final PC and quantum, and test
   guard-page retirement with multi-linking enabled.
-  INFERNO_WIN_JIT_TRANSFERLINK=1 optionally admits direct CALL and simple
+  INFERNO_WIN_JIT_TRANSFERLINK=1 (default) admits direct CALL and simple
   RET successors with clean nontrapping prefixes. Require MULTILINK,
   LINK and DIRECT; RET targets additionally require RETLINK. Only direct
   CALL source slots are eligible. Before entering any RET suffix, defer
@@ -145,7 +152,7 @@
   linked guard failure count only its completed prefix, and exclude zero
   length attempts from the profile and chain cap. Use R.PC for a final
   successful transfer, and subtract only quantum not already debited.
-  INFERNO_WIN_JIT_LINKFAST=1 is opt-in. The successful unprofiled
+  INFERNO_WIN_JIT_LINKFAST=1 is the default. The successful unprofiled
   linked-return accounting path must preserve the complete ordered trace,
   final PC and exact prefix debit. All partial/deferred exits and
   diagnostic/profiling modes use the original accounting path. Use the
@@ -159,9 +166,8 @@
   and publish their exact post-instruction PC. Return the completed prefix
   on guard failure, with no replay or scheduling-quanta loss. Resolve guarded
   indirect destinations before FP side effects. Cached registers must be
-  reconstructed at independently callable suffix entries. The experimental
-  cache optimizer is opt-in via INFERNO_WIN_JIT_CACHE=1 until native Windows
-  benchmarks justify changing the default. Elide a store
+  reconstructed at independently callable suffix entries. The
+  cache optimizer defaults to INFERNO_WIN_JIT_CACHE=1. Elide a store
   only for a proven nontrapping direct integer overwrite with no aliasing
   read; keep every FP store visible before the next possible fault.
   Compact short-quantum entries must validate their own bounds and commit

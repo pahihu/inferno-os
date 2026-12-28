@@ -973,15 +973,85 @@ chainretire(void)
 	puts("HOSTED64-AMD64-JIT-CHAIN-RETIRE PASS");
 }
 
+/* Run independently of the synthetic dispatcher cases, which deliberately
+ * override individual switches and mutate internal state. */
+static void
+configtest(void)
+{
+	static char *names[] = {
+		"CACHE", "DIRECT", "LINK", "RETLINK", "MULTILINK", "TRANSFERLINK",
+		"LINKFAST", "CHAIN", "MOVP", "FRAME", "FRAMEINLINE", "MFRAME",
+		"MFRAMEINLINE", "CALL", "MCALL", "RET",
+	};
+	char name[64];
+	int i;
+
+	for(i = 0; i < nelem(names); i++){
+		snprintf(name, sizeof name, "INFERNO_WIN_JIT_%s", names[i]);
+		require(unsetenv(name) == 0, "clear option");
+	}
+	jitreadconfig();
+	require(jitoptimize && jitdirect && jitlink && jitretlink && jitmulti &&
+		jittransferlink && jitlinkfast && !hostjitchainmode &&
+		jitframeinline && jitmframeinline, "default linkfast switches");
+	require(jitmanaged == 3 && jitframes == 3 && jitmframes == 3 &&
+		jitcalls == 3 && jitmcalls == 3 && jitrets == 3, "default fused-only modes");
+	for(i = 0; i < nelem(names); i++){
+		snprintf(name, sizeof name, "INFERNO_WIN_JIT_%s", names[i]);
+		require(setenv(name, "0", 1) == 0, "disable option");
+	}
+	jitreadconfig();
+	require(!jitoptimize && !jitdirect && !jitlink && !jitretlink && !jitmulti &&
+		!jittransferlink && !jitlinkfast && !hostjitchainmode &&
+		!jitframeinline && !jitmframeinline && !jitmanaged && !jitframes &&
+		!jitmframes && !jitcalls && !jitmcalls && !jitrets, "all explicit zero overrides");
+	require(setenv("INFERNO_WIN_JIT_FRAME", "1", 1) == 0 &&
+		setenv("INFERNO_WIN_JIT_MFRAME", "2", 1) == 0 &&
+		setenv("INFERNO_WIN_JIT_MOVP", "", 1) == 0 &&
+		setenv("INFERNO_WIN_JIT_MCALL", "bogus", 1) == 0 &&
+		setenv("INFERNO_WIN_JIT_CHAIN", "1", 1) == 0 &&
+		setenv("INFERNO_WIN_JIT_LINK", "2", 1) == 0,
+		"mixed overrides");
+	jitreadconfig();
+	require(jitframes == 1 && jitmframes == 2 && !jitmanaged &&
+		!jitmcalls && hostjitchainmode && !jitlink, "exact mode decoding");
+	for(i = 0; i < nelem(names); i++){
+		snprintf(name, sizeof name, "INFERNO_WIN_JIT_%s", names[i]);
+		require(unsetenv(name) == 0, "restore defaults");
+	}
+	require(setenv("INFERNO_WIN_JIT_LINK", "0", 1) == 0, "disable LINK");
+	jitreadconfig();
+	require(!jitlink && !jitmulti && !jittransferlink, "LINK dependency");
+	require(unsetenv("INFERNO_WIN_JIT_LINK") == 0 &&
+		setenv("INFERNO_WIN_JIT_DIRECT", "0", 1) == 0, "disable DIRECT");
+	jitreadconfig();
+	require(jitlink && jitmulti && !jitdirect && !jittransferlink, "DIRECT dependency");
+	require(unsetenv("INFERNO_WIN_JIT_DIRECT") == 0 &&
+		setenv("INFERNO_WIN_JIT_MULTILINK", "0", 1) == 0, "disable MULTILINK");
+	jitreadconfig();
+	require(jitlink && jitdirect && !jitmulti && !jittransferlink, "MULTILINK dependency");
+	puts("HOSTED64-AMD64-JIT-DEFAULT-CONFIG PASS");
+}
+
 int
-main(void)
+main(int argc, char **argv)
 {
 	Module *m;
 	Inst *p;
 	HostJitExit result;
 	Frame *f = (Frame*)frame;
 
+	if(argc == 2 && strcmp(argv[1], "--config") == 0){
+		configtest();
+		return 0;
+	}
 	pagesize = sysconf(_SC_PAGESIZE);
+	/* Keep the existing dispatch regression's baseline independent of
+	 * the production defaults. DIRECT and LINKFAST come from the runner. */
+	require(setenv("INFERNO_WIN_JIT_MOVP", "0", 1) == 0 &&
+		setenv("INFERNO_WIN_JIT_MFRAME", "0", 1) == 0 &&
+		setenv("INFERNO_WIN_JIT_FRAMEINLINE", "0", 1) == 0 &&
+		setenv("INFERNO_WIN_JIT_MFRAMEINLINE", "0", 1) == 0, "baseline helpers");
 	require(setenv("INFERNO_WIN_JIT_RET", "2", 1) == 0, "enable fused RET");
 	require(setenv("INFERNO_WIN_JIT_CALL", "2", 1) == 0, "enable fused CALL");
 	require(setenv("INFERNO_WIN_JIT_CACHE", "1", 1) == 0, "enable short entries");

@@ -141,6 +141,8 @@ if [ "$helper" != MFRAMEINLINE ]; then
     export INFERNO_WIN_JIT_MFRAMEINLINE=${INFERNO_WIN_JIT_MFRAMEINLINE:-0}
     fixed="$fixed MFRAMEINLINE=$INFERNO_WIN_JIT_MFRAMEINLINE"
 fi
+export INFERNO_WIN_JIT_LINKFAST=${INFERNO_WIN_JIT_LINKFAST:-0}
+fixed="$fixed LINKFAST=$INFERNO_WIN_JIT_LINKFAST"
 mkdir -p tmp
 sed "s/^Benchrepeats: con 0;$/Benchrepeats: con $batches;/" tests/hosted64/polyhedra-probe.b > tmp/hosted64-movp-bench.b
 "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-movp-bench.dis" tmp/hosted64-movp-bench.b
