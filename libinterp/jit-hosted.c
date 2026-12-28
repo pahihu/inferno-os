@@ -55,6 +55,7 @@ struct JitModule {
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	int fused, partial, shortreported, movpfused, mframefused, mframeextend, mcallfused;
 	int retfused, retextend, retmodule, retlast;
+	int framefused, frameextend;
 #endif
 	JitEntry entry[1];
 };
@@ -73,7 +74,7 @@ static int nslots = JitSlots;
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
 static int jitoptimize;
-static int jitmanaged, jitmframes, jitmcalls, jitrets;
+static int jitmanaged, jitmframes, jitmcalls, jitrets, jitframes;
 
 static int
 jithelpermode(char *name)
@@ -87,6 +88,7 @@ static int
 jitfusedonly(int features)
 {
 	return ((features & JitMovp) && jitmanaged == 3) ||
+		((features & JitFrame) && jitframes == 3) ||
 		((features & JitMframe) && jitmframes == 3) ||
 		((features & JitMcall) && jitmcalls == 3) ||
 		((features & JitReturn) && jitrets == 3);
@@ -109,6 +111,7 @@ hostjitinit(void)
 		jitoptimize = opt != nil && strcmp(opt, "1") == 0;
 		/* Helpers remain experimental pending native Windows tests. */
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
+		jitframes = jithelpermode("INFERNO_WIN_JIT_FRAME");
 		jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME");
 		jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL");
 		jitrets = jithelpermode("INFERNO_WIN_JIT_RET");
@@ -199,6 +202,7 @@ jitencode(Module *m, int index, JitEmit *e)
 	uintptr pc, base, off;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	if((!jitmanaged && m->prog[index].op == IMOVP) ||
+	   (!jitframes && m->prog[index].op == IFRAME) ||
 	   (!jitmframes && m->prog[index].op == IMFRAME) ||
 	   (!jitmcalls && m->prog[index].op == IMCALL) ||
 	   (!jitrets && m->prog[index].op == IRET))
@@ -213,6 +217,8 @@ jitencode(Module *m, int index, JitEmit *e)
 	if((e->features & JitMcall) && !jitbindmcall(e, hostjitmcall, jitmcalls >= 2))
 		return 0;
 	if((e->features & JitReturn) && !jitbindret(e, hostjitret, jitrets >= 2))
+		return 0;
+	if((e->features & JitFrame) && !jitbindframe(e, hostjitframe, jitframes >= 2))
 		return 0;
 	if((e->features & JitMframe) &&
 	   !jitbindmframe(e, hostjitmframe, jitmframes >= 2))
@@ -512,6 +518,14 @@ jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
 			j->mcallfused = 1;
 			print(HOSTJIT_ARCH " JIT: %s native mcall block fused\n", m->name);
 		}
+		if(!j->framefused && done > 1 && (features & JitFrame)){
+			j->framefused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native frame block fused\n", m->name);
+		}
+		if(!j->frameextend && (features & JitFrame) && oldex != R.EX){
+			j->frameextend = 1;
+			print(HOSTJIT_ARCH " JIT: %s native frame stack extension\n", m->name);
+		}
 		if(!j->mframefused && done > 1 && (features & JitMframe)){
 			j->mframefused = 1;
 			print(HOSTJIT_ARCH " JIT: %s native mframe block fused\n", m->name);
@@ -553,6 +567,8 @@ jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
 			print(HOSTJIT_ARCH " JIT: %s native ret helper executed\n", m->name);
 		if(features & JitMcall)
 			print(HOSTJIT_ARCH " JIT: %s native mcall helper executed\n", m->name);
+		if(features & JitFrame)
+			print(HOSTJIT_ARCH " JIT: %s native frame helper executed\n", m->name);
 		if(features & JitMframe)
 			print(HOSTJIT_ARCH " JIT: %s native mframe helper executed\n", m->name);
 		if(features & JitMovp)

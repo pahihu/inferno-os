@@ -80,6 +80,13 @@ hostjitmovp(WORD **s, WORD **d)
 }
 
 uintptr __attribute__((ms_abi))
+hostjitframe(WORD *s, void **d)
+{
+	USED(s); USED(d);
+	abort();
+}
+
+uintptr __attribute__((ms_abi))
 hostjitmframe(Modlink **s, void **d, WORD *m, WORD i)
 {
 	USED(s); USED(d); USED(m); USED(i);

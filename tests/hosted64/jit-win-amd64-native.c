@@ -30,6 +30,10 @@ static int helpercalls, bindmovp, bindmframe, bindmcall;
 static int callbudget, callhandoff, entrybudget = 8;
 static int retcalls, retbudget, rethandoff, bindret;
 static int framecalls, callcalls;
+static int localframecalls, bindframe;
+static WORD *localframesrc;
+static void **localframedst;
+static WORD localframeindex;
 static void **callsrc;
 static Modlink **calldst;
 static WORD *callmid, callindex;
@@ -60,6 +64,18 @@ testmframe(Modlink **src, void **dst, WORD *middle, WORD immediate)
 	framemid = middle;
 	frameindex = middle == nil ? immediate : *middle;
 	*dst = *src;
+	return 0;
+}
+
+/* FRAME receives a full-width type-index slot, including immediates. */
+static uintptr __attribute__((ms_abi))
+testframe(WORD *src, void **dst)
+{
+	localframecalls++;
+	localframesrc = src;
+	localframedst = dst;
+	localframeindex = *src;
+	*dst = data;
 	return 0;
 }
 
@@ -120,6 +136,8 @@ runfrom(Inst *inst, int n, int start)
 		}
 		if(bindmovp && (e.features & JitMovp))
 			check(jitbindmovp(&e, testmovp), "bind terminal MOVP helper");
+		if(e.features & JitFrame)
+			check(jitbindframe(&e, testframe, bindframe), "bind FRAME helper");
 		if(e.features & JitMframe)
 			check(jitbindmframe(&e, testmframe, bindmframe), "bind MFRAME helper");
 		if(e.features & JitMcall)
@@ -654,6 +672,72 @@ mframetests(void)
 	i[1].s.ind = 16; i[1].d.ind = 0;
 	check(!jitemit(i+1, &e), "mframe frame header destination rejected");
 	bindmframe = 0;
+}
+
+static void
+frametests(void)
+{
+	Inst i[2];
+	JitEmit e;
+	uintptr slots[3];
+	int calls;
+
+	memset(i, 0, sizeof i);
+	i[0].op = IFRAME;
+	i[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[0].s.imm = 5;
+	i[0].d.ind = 64;
+	check(jitemit(i, &e) && e.kind == JitSingle, "frame standalone helper");
+	check(run(i, 1) == 0 && frame[8] == (uintptr)data &&
+	      localframesrc == &i[0].s.imm && localframedst == (void**)&frame[8] &&
+	      localframeindex == 5 && faultpc == i+1, "frame immediate and precise PC");
+	i[0].add = SRC(AFP)|DST(AFP)|AXNON;
+	i[0].s.ind = i[0].d.ind = 64;
+	frame[8] = (uintptr)1<<40;
+	check(run(i, 1) == 0 && localframeindex == ((WORD)1<<40) &&
+	      localframesrc == (WORD*)&frame[8] && frame[8] == (uintptr)data,
+	      "frame full-width aliased source");
+	i[0].add = SRC(AMP)|DST(AMP)|AXNON;
+	i[0].s.ind = 16; i[0].d.ind = 24;
+	data[2] = 9;
+	check(run(i, 1) == 0 && data[3] == (uintptr)data &&
+	      localframeindex == 9, "frame module slots");
+	i[1].op = IFRAME;
+	i[1].add = SRC(AIND|AMP)|DST(AIND|AFP)|AXNON;
+	i[1].s.i.f = 24; i[1].s.i.s = 0;
+	i[1].d.i.f = 64; i[1].d.i.s = 16;
+	data[3] = frame[8] = (uintptr)slots;
+	slots[0] = 7; slots[2] = (uintptr)H;
+	i[0].op = IDIVW;
+	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[0].s.ind = 16; i[0].reg = 72; i[0].d.ind = 80;
+	data[2] = 4; frame[9] = 32;
+	bindframe = 1;
+	calls = localframecalls;
+	check(run(i, 2) == 0 && frame[10] == 8 && slots[2] == (uintptr)data &&
+	      localframecalls == calls+1 && localframeindex == 7 && faultpc == i+2 &&
+	      regs.IC == entrybudget,
+	      "frame fused after R8 clobber");
+	frame[10] = 99;
+	check(runfrom(i, 2, 1) == 0 && frame[10] == 99 &&
+	      localframecalls == calls+2 && faultpc == i+2 && regs.IC == entrybudget,
+	      "frame independent suffix");
+	calls = localframecalls;
+	data[2] = 0;
+	check(run(i, 2) == JitGuardFailed && localframecalls == calls &&
+	      frame[10] == 99 && faultpc == i+1, "prefix guard skips frame");
+	data[2] = 8; frame[8] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && localframecalls == calls &&
+	      frame[10] == 4 && faultpc == i+2, "frame destination guard preserves prefix");
+	frame[8] = (uintptr)slots; data[3] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && localframecalls == calls &&
+	      slots[2] == (uintptr)data && faultpc == i+2, "frame source guard skips allocation");
+	i[1].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[1].s.imm = 1; i[1].d.ind = 0;
+	check(!jitemit(i+1, &e), "frame header destination rejected");
+	i[1].d.ind = 64; i[1].add |= AXIMM;
+	check(!jitemit(i+1, &e), "noncanonical frame middle rejected");
+	bindframe = 0;
 }
 
 static void
@@ -1212,14 +1296,15 @@ main(void)
 	movptests();
 	movpfusiontests();
 	mframetests();
+	frametests();
 	mcalltests();
 	rettests();
 	fusiontests();
 	cachetests();
 	leatests();
 	indirectbranchtests();
-	i[0].op = IFRAME;
-	check(!jitemit(i, &e), "frame allocation boundary");
+	i[0].op = ICALL;
+	check(!jitemit(i, &e), "local call remains interpreted");
 	i[0].op = IMOVW;
 	i[0].add = SRC(AIMM)|DST(AFP);
 	i[0].d.ind = 0;

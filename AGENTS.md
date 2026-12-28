@@ -68,6 +68,11 @@
   module or its entry table on a successful RET exit. Keep the
   Linux guard-page dispatcher regression and real repeated-last-reference
   return probe passing.
+  Local FRAME is opt-in via INFERNO_WIN_JIT_FRAME=1/2/3 (default off).
+  Resolve the full-width type-index slot and raw destination before entering
+  the ABI tail helper. Reconstruct the canonical AXNON decoder state and
+  reuse frame() including initmem and extend. FRAME is not a transfer:
+  never debit jitprefix or change FP/MP/M/PC. CALL remains interpreted.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

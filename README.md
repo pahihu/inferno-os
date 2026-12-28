@@ -288,8 +288,12 @@ for the raw measurements and tested revision.
   and restores the caller's module/frame/PC. Root frame returns stay
   interpreted for process termination. The source module may be destroyed
   by RET: its opcode snapshot and pre-return diagnostic reporting avoid
-  accessing freed text or JIT metadata. Local frame allocation, CALL,
-  array slicing and other complex operations remain interpreted.
+  accessing freed text or JIT metadata. Local FRAME is experimental under
+  `INFERNO_WIN_JIT_FRAME=1/2/3` (default off): resolve the type-index
+  and raw destination slots, then tail-jump to the shared interpreter
+  allocator, preserving pointer-map initialization and stack extension.
+  FRAME does not transfer control or precharge the scheduler quantum.
+  Local CALL, array slicing and other complex operations remain interpreted.
   Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.
@@ -298,7 +302,7 @@ for the raw measurements and tested revision.
   Each opcode row contains interpreted dispatches then completed native
   instructions. The separate BLOCKS row counts completed native block
   dispatches and fused MOVP terminals; the MFRAME row counts fused MFRAME
-  terminals; the MCALL and RET rows count their fused terminals. Profiling is not
+  terminals; the MCALL, RET and FRAME rows count their fused terminals. Profiling is not
   suitable for timing runs.
   Experimental register reuse is opt-in via `INFERNO_WIN_JIT_CACHE=1`;
   the verified fused backend remains the default. Direct full-width scalar
@@ -317,7 +321,9 @@ for the raw measurements and tested revision.
   `tests/hosted64/benchmark-mcall.sh 5 5` for MCALL with MOVP and MFRAME
   fixed (default mode 3 each), and
   `tests/hosted64/benchmark-ret.sh 5 5` for RET with MOVP, MFRAME and
-  MCALL fixed (default mode 3 each).
+  MCALL fixed (default mode 3 each), and
+  `tests/hosted64/benchmark-frame.sh 5 5` for FRAME with all four other
+  helpers fixed (default mode 3 each).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

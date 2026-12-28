@@ -362,6 +362,20 @@ OP(frame)
 		initmem(t, f);
 	T(d) = f;
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* FRAME is non-transferring, just like MFRAME. Reconstruct the
+ * canonical AXNON decoder state and share the existing frame allocator.
+ * extend() may replace R.s and update SP/TS/EX; it must not change PC. */
+uintptr __attribute__((ms_abi))
+hostjitframe(WORD *src, void **dst)
+{
+	R.s = src;
+	R.d = dst;
+	R.m = dst;
+	frame();
+	return 0;
+}
+#endif
 /* from the module link loaded at src1 using the index src2
    build the frame at dst
  */
@@ -1811,7 +1825,7 @@ showprog(Prog *p)
  * counts count dispatches (including trapping instructions). No profiling
  * calls are made from generated code or the host fault handler. */
 static uvlong jitcounts[2][MAXDIS], jitcount, jitlast;
-static uvlong jitblocks, jitmovpfused, jitmframefused, jitmcallfused, jitretfused;
+static uvlong jitblocks, jitmovpfused, jitmframefused, jitmcallfused, jitretfused, jitframefused;
 
 static void
 jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
@@ -1827,6 +1841,8 @@ jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 		jitblocks++;
 		if(n > 1 && op == IMOVP)
 			jitmovpfused++;
+		if(n > 1 && op == IFRAME)
+			jitframefused++;
 		if(n > 1 && op == IMFRAME)
 			jitmframefused++;
 		if(n > 1 && op == IMCALL)
@@ -1845,6 +1861,7 @@ jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 				disopname(op), jitcounts[0][op], jitcounts[1][op]);
 	fprint(2, "AMD64 JIT BLOCKS total %llud movp-fused %llud\n",
 		jitblocks, jitmovpfused);
+	fprint(2, "AMD64 JIT FRAME fused %llud\n", jitframefused);
 	fprint(2, "AMD64 JIT MFRAME fused %llud\n", jitmframefused);
 	fprint(2, "AMD64 JIT MCALL fused %llud\n", jitmcallfused);
 	fprint(2, "AMD64 JIT RET fused %llud\n", jitretfused);

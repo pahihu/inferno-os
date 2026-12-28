@@ -15,8 +15,9 @@
 enum { JitMaxBytes = 512, JitBlockMax = HostJitBlockMax };
 enum { JitLinear, JitBranch, JitGuard, JitSingle, JitTail };
 enum { JitGuardFailed = 2 };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096, JitMcall = 8192, JitReturn = 16384 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096, JitMcall = 8192, JitReturn = 16384, JitFrame = 32768 };
 typedef uintptr (__attribute__((ms_abi)) *JitHelper)(WORD**, WORD**);
+typedef uintptr (__attribute__((ms_abi)) *JitLocalFrameHelper)(WORD*, void**);
 typedef uintptr (__attribute__((ms_abi)) *JitFrameHelper)(Modlink**, void**, WORD*, WORD);
 typedef uintptr (__attribute__((ms_abi)) *JitCallHelper)(void**, Modlink**, WORD*, WORD);
 typedef uintptr (__attribute__((ms_abi)) *JitRetHelper)(void);
@@ -484,6 +485,30 @@ jitdebitprefix(JitEmit *e)
 	jimm(e, offsetof(REG, IC), 4);
 }
 
+/* FRAME uses the current module's type table. Unlike MFRAME the
+ * source is an integer type index, not a module reference. Pass its
+ * full-width slot (including the Dis immediate) to the shared allocator.
+ * Resolve both slots before changing the ABI argument registers. */
+static int
+jitframeop(Inst *i, JitEmit *e)
+{
+	if(i->op != IFRAME || (i->add & ARM) != AXNON)
+		return 0;
+	if(USRC(i->add) == AIMM){
+		jb(e, 0x48); jb(e, 0xb8);
+		jimm(e, (uintptr)&i->s.imm, 8);
+	}else if(!jitptrslot(e, USRC(i->add), &i->s, Jax, 0))
+		return 0;
+	if(!jitptrslot(e, UDST(i->add), &i->d, J10, 1))
+		return 0;
+	jreg(e, 0x89, Jcx, Jax);
+	jreg(e, 0x89, Jdx, J10);
+	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3); /* jmp r11; bound below */
+	e->kind = JitSingle;
+	e->features |= JitFrame;
+	return e->n;
+}
+
 /* MFRAME writes a raw frame pointer, not a managed reference; MCALL
  * reads the frame and module slots. Resolve
  * source/destination slots and the middle index slot before transferring
@@ -573,6 +598,9 @@ jitemitbody(Inst *i, JitEmit *e)
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	if(jitmovp(i, e))
+		return e->n;
+	memset(e, 0, sizeof(*e));
+	if(jitframeop(i, e))
 		return e->n;
 	memset(e, 0, sizeof(*e));
 	if(jitmoduleop(i, e))
@@ -683,7 +711,7 @@ jitemit(Inst *i, JitEmit *e)
 
 	if(!jitemitbody(i, e))
 		return 0;
-	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp|JitMframe|JitMcall|JitReturn))){
+	if(e->kind == JitGuard || (e->features & (JitIndirectBranch|JitMovp|JitMframe|JitMcall|JitReturn|JitFrame))){
 		memset(&pc, 0, sizeof pc);
 		jitfpc(&pc, i);
 		if(e->n+pc.n > sizeof e->w)
@@ -730,6 +758,12 @@ jitbindmodule(JitEmit *e, uintptr helper, int feature, int fuse)
 	if(fuse)
 		e->kind = JitTail;
 	return e->n;
+}
+
+static int
+jitbindframe(JitEmit *e, JitLocalFrameHelper helper, int fuse)
+{
+	return jitbindmodule(e, (uintptr)helper, JitFrame, fuse);
 }
 
 static int
