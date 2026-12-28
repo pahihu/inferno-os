@@ -94,6 +94,17 @@ hostjitmframe(Modlink **s, void **d, WORD *m, WORD i)
 }
 
 uintptr __attribute__((ms_abi))
+hostjitcall(void **s, Inst **d)
+{
+	Frame *f = *s;
+	f->lr = R.PC;
+	f->fp = R.FP;
+	R.FP = (uchar*)f;
+	R.PC = *d;
+	return JitTransferred;
+}
+
+uintptr __attribute__((ms_abi))
 hostjitmcall(void **s, Modlink **d, WORD *m, WORD i)
 {
 	USED(s); USED(d); USED(m); USED(i);
@@ -118,6 +129,73 @@ hostjitret(void)
 	return JitTransferred;
 }
 
+/* Unlike RET, local CALL keeps the source module alive. Exercise
+ * the real dispatcher, rather than only testing emitted machine code. */
+static void
+calldispatch(void)
+{
+	Module m;
+	Inst p[3];
+	HostJitExit result;
+	JitEmit e;
+	Frame callee, *f = (Frame*)frame;
+
+	memset(&m, 0, sizeof m);
+	memset(p, 0, sizeof p);
+	memset(&callee, 0, sizeof callee);
+	m.prog = p;
+	m.nprog = nelem(p);
+	m.name = "CallDispatch";
+	active.link.m = &m;
+	f->t = &type;
+	type.size = sizeof frame;
+	R.M = &active.link;
+	R.MP = H;
+	R.FP = (uchar*)frame;
+	R.PC = p;
+	p[0].op = IMOVW;
+	p[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[0].s.imm = 19;
+	p[0].d.ind = 72;
+	p[1].op = ICALL;
+	p[1].add = SRC(AFP)|DST(AIMM)|AXNON;
+	p[1].s.ind = 64;
+	p[1].d.ins = p+nelem(p);
+	require(!jitencode(&m, 1, &e), "call rejects one-past target");
+	p[1].d.ins = (Inst*)((uchar*)p+1);
+	require(!jitencode(&m, 1, &e), "call rejects unaligned target");
+	p[1].d.ins = p+2;
+	require(jitencode(&m, 1, &e), "call accepts local target");
+	require(hostjitcompile(&m), "compile CALL block");
+	R.IC = 1;
+	frame[8] = (uintptr)&callee;
+	require(hostjitrun(&m, 0, 1, &result) == 1 && !result.transferred &&
+		result.pc == p+1 && R.IC == 1 && R.FP == (uchar*)frame &&
+		frame[9] == 19, "call short quantum singleton (no debit)");
+	R.IC = 2;
+	frame[8] = (uintptr)H;
+	require(hostjitrun(&m, 0, 2, &result) == 1 && !result.transferred &&
+		result.pc == p+1 && R.PC == p && R.IC == 2 &&
+		R.FP == (uchar*)frame, "call guard returns completed prefix");
+	frame[8] = (uintptr)&callee;
+	require(hostjitrun(&m, 0, 2, &result) == 2 && result.transferred &&
+		!result.snapshot && result.pc == p+2 && R.PC == p+2 &&
+		R.FP == (uchar*)&callee && R.IC == 1 && R.M == &active.link &&
+		R.MP == H && callee.lr == p+2 && callee.fp == (uchar*)frame,
+		"call transfer exact quantum and saved caller");
+	R.PC = p+1;
+	R.FP = (uchar*)frame;
+	R.IC = 1;
+	frame[9] = 99;
+	require(hostjitrun(&m, 1, 1, &result) == 1 && result.transferred &&
+		result.pc == p+2 && R.IC == 1 && frame[9] == 99,
+		"call independent suffix no debit or replay");
+	hostjitfree(&m);
+	munmap(meta, metasize);
+	meta = nil;
+	puts("HOSTED64-AMD64-JIT-CALL-DISPATCH PASS");
+}
+
 int
 main(void)
 {
@@ -128,6 +206,10 @@ main(void)
 
 	pagesize = sysconf(_SC_PAGESIZE);
 	require(setenv("INFERNO_WIN_JIT_RET", "2", 1) == 0, "enable fused RET");
+	require(setenv("INFERNO_WIN_JIT_CALL", "2", 1) == 0, "enable fused CALL");
+	require(setenv("INFERNO_WIN_JIT_CACHE", "1", 1) == 0, "enable short entries");
+	require(hostjitinit(), "initialize JIT");
+	calldispatch();
 	m = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	p = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	require(m != MAP_FAILED && p != MAP_FAILED, "source pages");

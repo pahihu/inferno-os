@@ -708,6 +708,20 @@ OP(call)
 	R.FP = (uchar*)f;
 	JMP(d);
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* The native terminal has published the caller's next Dis PC and charged
+ * any completed prefix. Restore the canonical decoded operand registers
+ * and use call() to link the new frame without changing the module. */
+uintptr __attribute__((ms_abi))
+hostjitcall(void **src, Inst **dst)
+{
+	R.s = src;
+	R.d = dst;
+	R.m = dst;
+	call();
+	return JitTransferred;
+}
+#endif
 OP(spawn)
 {
 	Prog *p;
@@ -1825,7 +1839,7 @@ showprog(Prog *p)
  * counts count dispatches (including trapping instructions). No profiling
  * calls are made from generated code or the host fault handler. */
 static uvlong jitcounts[2][MAXDIS], jitcount, jitlast;
-static uvlong jitblocks, jitmovpfused, jitmframefused, jitmcallfused, jitretfused, jitframefused;
+static uvlong jitblocks, jitmovpfused, jitmframefused, jitmcallfused, jitretfused, jitframefused, jitcallfused;
 
 static void
 jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
@@ -1845,6 +1859,8 @@ jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 			jitframefused++;
 		if(n > 1 && op == IMFRAME)
 			jitmframefused++;
+		if(n > 1 && op == ICALL)
+			jitcallfused++;
 		if(n > 1 && op == IMCALL)
 			jitmcallfused++;
 		if(n > 1 && op == IRET)
@@ -1863,6 +1879,7 @@ jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 		jitblocks, jitmovpfused);
 	fprint(2, "AMD64 JIT FRAME fused %llud\n", jitframefused);
 	fprint(2, "AMD64 JIT MFRAME fused %llud\n", jitmframefused);
+	fprint(2, "AMD64 JIT CALL fused %llud\n", jitcallfused);
 	fprint(2, "AMD64 JIT MCALL fused %llud\n", jitmcallfused);
 	fprint(2, "AMD64 JIT RET fused %llud\n", jitretfused);
 	fprint(2, "AMD64 JIT PROFILE end\n");

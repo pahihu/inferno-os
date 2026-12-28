@@ -345,10 +345,43 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-FRAME PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE frame [1-9][0-9]* 0$'
         printf '%s\n' 'HOSTED64-AMD64-JIT-FRAME-DEFAULT-OFF PASS'
-        # Qualify the application and loader tests with MCALL/RET/FRAME enabled.
+        "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-call-probe.dis" tests/hosted64/jit-call-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-call-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-CALL PASS"
+        for mode in 1 2 3; do
+            for frame in 0 2; do
+                for ret in 0 2; do
+                    for cache in 0 1; do
+                        out=$(INFERNO_WIN_JIT_CALL=$mode INFERNO_WIN_JIT_FRAME=$frame INFERNO_WIN_JIT_RET=$ret INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-call-probe.dis </dev/null 2>&1)
+                        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitCallProbe native call helper executed'
+                        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE call [0-9]+ [1-9][0-9]*$'
+                        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-CALL PASS'
+                        if [ "$mode" = 1 ]; then
+                            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT CALL fused 0'
+                        else
+                            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitCallProbe native call block fused'
+                            printf '%s\n' "$out" | grep -E '^AMD64 JIT CALL fused [1-9][0-9]*$'
+                            if [ "$mode" = 3 ]; then
+                                printf '%s\n' "$out" | awk '
+                                    /^AMD64 JIT PROFILE call / { n=$6 }
+                                    /^AMD64 JIT CALL fused / { f=$5 }
+                                    END { exit !(n>0 && n==f) }'
+                                printf '%s\n' 'HOSTED64-AMD64-JIT-CALL-FUSED-ONLY PASS'
+                            fi
+                        fi
+                    done
+                done
+            done
+        done
+        out=$(INFERNO_WIN_JIT_CALL= "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-call-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-CALL PASS'
+        printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE call [1-9][0-9]* 0$'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-CALL-DEFAULT-OFF PASS'
+        # Qualify the application and loader tests with MCALL/RET/FRAME/CALL enabled.
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-2}
         export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-2}
         export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-2}
+        export INFERNO_WIN_JIT_CALL=${INFERNO_WIN_JIT_CALL:-2}
         out=$("$emu" -r "$ROOT" -c1 /dis/sh.dis -c 'echo HOSTED64-WIN-AMD64-MCALL-STARTUP' </dev/null)
         test "$out" = "HOSTED64-WIN-AMD64-MCALL-STARTUP"
         printf '%s\n' "$out"

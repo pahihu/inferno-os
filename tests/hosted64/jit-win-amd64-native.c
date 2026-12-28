@@ -31,6 +31,9 @@ static int callbudget, callhandoff, entrybudget = 8;
 static int retcalls, retbudget, rethandoff, bindret;
 static int framecalls, callcalls;
 static int localframecalls, bindframe;
+static int localcallcalls, bindcall, localcallbudget;
+static void **localcallsrc;
+static Inst **localcalldst;
 static WORD *localframesrc;
 static void **localframedst;
 static WORD localframeindex;
@@ -77,6 +80,22 @@ testframe(WORD *src, void **dst)
 	localframeindex = *src;
 	*dst = data;
 	return 0;
+}
+
+/* Test the local CALL's slot ABI and caller/callee state. */
+static uintptr __attribute__((ms_abi))
+testcall(void **src, Inst **dst)
+{
+	Frame *f = *src;
+	localcallcalls++;
+	localcallsrc = src;
+	localcalldst = dst;
+	localcallbudget = regs.IC;
+	f->lr = faultpc;
+	f->fp = (uchar*)frame;
+	regs.FP = (uchar*)f;
+	faultpc = *dst;
+	return JitTransferred;
 }
 
 /* Simulate a transfer through a helper that replaces the public PC. */
@@ -140,6 +159,8 @@ runfrom(Inst *inst, int n, int start)
 			check(jitbindframe(&e, testframe, bindframe), "bind FRAME helper");
 		if(e.features & JitMframe)
 			check(jitbindmframe(&e, testmframe, bindmframe), "bind MFRAME helper");
+		if(e.features & JitCall)
+			check(jitbindcall(&e, testcall, bindcall), "bind CALL helper");
 		if(e.features & JitMcall)
 			check(jitbindmcall(&e, testmcall, bindmcall), "bind MCALL helper");
 		if(e.features & JitReturn)
@@ -859,6 +880,89 @@ mcalltests(void)
 }
 
 static void
+calltests(void)
+{
+	Inst i[3], target;
+	JitEmit e;
+	Frame callee;
+	uintptr slots[2];
+	int calls;
+
+	memset(i, 0, sizeof i);
+	memset(&callee, 0, sizeof callee);
+	i[0].op = ICALL;
+	i[0].add = SRC(AFP)|DST(AIMM)|AXNON;
+	i[0].s.ind = 64;
+	i[0].d.ins = &target;
+	frame[8] = (uintptr)&callee;
+	check(jitemit(i, &e) && e.kind == JitSingle && e.fp == 72,
+	      "call standalone terminal");
+	check(run(i, 1) == JitTransferred && localcallsrc == (void**)&frame[8] &&
+	      localcalldst == &i[0].d.ins && faultpc == &target &&
+	      callee.lr == i+1 && callee.fp == (uchar*)frame &&
+	      regs.FP == (uchar*)&callee && localcallbudget == 8,
+	      "call source/target slots and saved caller");
+	i[0].add = SRC(AMP)|DST(AIMM)|AXNON;
+	i[0].s.ind = 16;
+	data[2] = (uintptr)&callee;
+	check(run(i, 1) == JitTransferred && localcallsrc == (void**)&data[2],
+	      "call module source slot");
+	i[0].add = SRC(AIND|AFP)|DST(AIMM)|AXNON;
+	i[0].s.i.f = 64; i[0].s.i.s = 8;
+	frame[8] = (uintptr)slots;
+	slots[1] = (uintptr)&callee;
+	check(run(i, 1) == JitTransferred && localcallsrc == (void**)&slots[1],
+	      "call indirect source slot");
+	i[0].add = SRC(AIND|AMP)|DST(AIMM)|AXNON;
+	i[0].s.i.f = 16;
+	data[2] = (uintptr)slots;
+	check(run(i, 1) == JitTransferred && localcallsrc == (void**)&slots[1],
+	      "call indirect module source slot");
+	i[1] = i[0];
+	i[0].op = IDIVW;
+	i[0].add = SRC(AMP)|DST(AFP)|AXINF;
+	i[0].s.ind = 24; i[0].reg = 72; i[0].d.ind = 80;
+	data[3] = 4; frame[9] = 32;
+	bindcall = 1;
+	calls = localcallcalls;
+	check(run(i, 2) == JitTransferred && frame[10] == 8 &&
+	      localcallcalls == calls+1 && localcallbudget == 7 &&
+	      callee.lr == i+2 && faultpc == &target,
+	      "call fused guarded prefix debit");
+	frame[10] = 99;
+	check(runfrom(i, 2, 1) == JitTransferred && frame[10] == 99 &&
+	      localcallcalls == calls+2 && localcallbudget == 8,
+	      "call independent suffix");
+	entrybudget = 2;
+	check(run(i, 2) == JitTransferred && localcallbudget == 1 && regs.IC == 1,
+	      "call exact remaining quantum");
+	entrybudget = 8;
+	calls = localcallcalls;
+	data[3] = 0;
+	frame[10] = 99;
+	check(run(i, 2) == JitGuardFailed && localcallcalls == calls &&
+	      regs.IC == 8 && frame[10] == 99 && faultpc == i+1,
+	      "call prefix guard no debit");
+	data[3] = 8; data[2] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && localcallcalls == calls &&
+	      regs.IC == 8 && frame[10] == 4 && faultpc == i+2,
+	      "call source slot guard no debit");
+	data[2] = (uintptr)slots; slots[1] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && localcallcalls == calls &&
+	      regs.IC == 8 && faultpc == i+2, "call nil frame value guard");
+	slots[1] = 0;
+	check(run(i, 2) == JitGuardFailed && localcallcalls == calls &&
+	      regs.IC == 8 && faultpc == i+2, "call null frame value guard");
+	i[1].add = SRC(AFP)|DST(AMP)|AXNON;
+	check(!jitemit(i+1, &e), "call dynamic target rejected");
+	i[1].add = SRC(AIMM)|DST(AIMM)|AXNON;
+	check(!jitemit(i+1, &e), "call immediate frame rejected");
+	i[1].add = SRC(AFP)|DST(AIMM)|AXIMM;
+	check(!jitemit(i+1, &e), "call noncanonical middle rejected");
+	bindcall = 0;
+}
+
+static void
 rettests(void)
 {
 	Inst i[3], target;
@@ -1298,13 +1402,13 @@ main(void)
 	mframetests();
 	frametests();
 	mcalltests();
+	calltests();
 	rettests();
 	fusiontests();
 	cachetests();
 	leatests();
 	indirectbranchtests();
-	i[0].op = ICALL;
-	check(!jitemit(i, &e), "local call remains interpreted");
+
 	i[0].op = IMOVW;
 	i[0].add = SRC(AIMM)|DST(AFP);
 	i[0].d.ind = 0;

@@ -451,6 +451,7 @@ extern void hostjitfree(Module*);
 extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
 extern uintptr __attribute__((ms_abi)) hostjitframe(WORD*, void**);
 extern uintptr __attribute__((ms_abi)) hostjitmframe(Modlink**, void**, WORD*, WORD);
+extern uintptr __attribute__((ms_abi)) hostjitcall(void**, Inst**);
 extern uintptr __attribute__((ms_abi)) hostjitmcall(void**, Modlink**, WORD*, WORD);
 extern uintptr __attribute__((ms_abi)) hostjitret(void);
 extern void hostjitretreport(void);

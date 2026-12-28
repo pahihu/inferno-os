@@ -293,7 +293,12 @@ for the raw measurements and tested revision.
   and raw destination slots, then tail-jump to the shared interpreter
   allocator, preserving pointer-map initialization and stack extension.
   FRAME does not transfer control or precharge the scheduler quantum.
-  Local CALL, array slicing and other complex operations remain interpreted.
+  Local CALL is independently experimental under
+  `INFERNO_WIN_JIT_CALL=1/2/3` (default off). Its helper links the caller
+  and switches FP/PC using the shared interpreter call routine. Only
+  loader-relocated immediate targets within the same module are eligible;
+  the frame operand is guarded before the transferring prefix debit.
+  Array slicing and other complex operations remain interpreted.
   Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
   qualification is required; `-c2` prints native execution evidence.
@@ -302,7 +307,7 @@ for the raw measurements and tested revision.
   Each opcode row contains interpreted dispatches then completed native
   instructions. The separate BLOCKS row counts completed native block
   dispatches and fused MOVP terminals; the MFRAME row counts fused MFRAME
-  terminals; the MCALL, RET and FRAME rows count their fused terminals. Profiling is not
+  terminals; the MCALL, RET, FRAME and CALL rows count their fused terminals. Profiling is not
   suitable for timing runs.
   Experimental register reuse is opt-in via `INFERNO_WIN_JIT_CACHE=1`;
   the verified fused backend remains the default. Direct full-width scalar
@@ -323,6 +328,8 @@ for the raw measurements and tested revision.
   `tests/hosted64/benchmark-ret.sh 5 5` for RET with MOVP, MFRAME and
   MCALL fixed (default mode 3 each), and
   `tests/hosted64/benchmark-frame.sh 5 5` for FRAME with all four other
+  helpers fixed (default mode 3 each), and
+  `tests/hosted64/benchmark-call.sh 5 5` for CALL with the five other
   helpers fixed (default mode 3 each).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.

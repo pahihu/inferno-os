@@ -72,7 +72,14 @@
   Resolve the full-width type-index slot and raw destination before entering
   the ABI tail helper. Reconstruct the canonical AXNON decoder state and
   reuse frame() including initmem and extend. FRAME is not a transfer:
-  never debit jitprefix or change FP/MP/M/PC. CALL remains interpreted.
+  never debit jitprefix or change FP/MP/M/PC. Local CALL is independently
+  opt-in under INFERNO_WIN_JIT_CALL=1/2/3 (default off). Accept canonical
+  AXNON and relocated immediate targets within the current Dis text only.
+  Guard the raw source slot and frame value, then debit the exact suffix
+  prefix and tail-jump to shared call(); preserve its FP/PC transfer and
+  caller link. CALL does not switch modules or reclaim source text.
+  Test short quanta, independent suffixes, guard fallback, local recursion,
+  exception unwinding and combined use with FRAME and RET.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

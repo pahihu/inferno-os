@@ -26,8 +26,11 @@ test -x "$emu"
 unset EMU
 export INFERNO_WIN_JIT_CACHE=${INFERNO_WIN_JIT_CACHE:-1}
 helper=${INFERNO_JIT_BENCH_HELPER:-MOVP}
-if [ "$helper" != FRAME ]; then
+if [ "$helper" != FRAME ] && [ "$helper" != CALL ]; then
     export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-0}
+fi
+if [ "$helper" != CALL ]; then
+    export INFERNO_WIN_JIT_CALL=${INFERNO_WIN_JIT_CALL:-0}
 fi
 case "$helper" in
     MOVP)
@@ -61,10 +64,21 @@ case "$helper" in
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-3}
         export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-3}
         fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET";;
+    CALL)
+        modevar=INFERNO_WIN_JIT_CALL
+        export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
+        export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-3}
+        export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-3}
+        export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-3}
+        export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-3}
+        fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET FRAME=$INFERNO_WIN_JIT_FRAME";;
     *) echo 'unknown helper benchmark' >&2; exit 1;;
 esac
-if [ "$helper" != FRAME ]; then
+if [ "$helper" != FRAME ] && [ "$helper" != CALL ]; then
     fixed="$fixed FRAME=$INFERNO_WIN_JIT_FRAME"
+fi
+if [ "$helper" != CALL ]; then
+    fixed="$fixed CALL=$INFERNO_WIN_JIT_CALL"
 fi
 mkdir -p tmp
 sed "s/^Benchrepeats: con 0;$/Benchrepeats: con $batches;/" tests/hosted64/polyhedra-probe.b > tmp/hosted64-movp-bench.b

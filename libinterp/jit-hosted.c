@@ -55,7 +55,7 @@ struct JitModule {
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	int fused, partial, shortreported, movpfused, mframefused, mframeextend, mcallfused;
 	int retfused, retextend, retmodule, retlast;
-	int framefused, frameextend;
+	int framefused, frameextend, callfused;
 #endif
 	JitEntry entry[1];
 };
@@ -74,7 +74,7 @@ static int nslots = JitSlots;
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
 static int jitoptimize;
-static int jitmanaged, jitmframes, jitmcalls, jitrets, jitframes;
+static int jitmanaged, jitmframes, jitmcalls, jitrets, jitframes, jitcalls;
 
 static int
 jithelpermode(char *name)
@@ -90,6 +90,7 @@ jitfusedonly(int features)
 	return ((features & JitMovp) && jitmanaged == 3) ||
 		((features & JitFrame) && jitframes == 3) ||
 		((features & JitMframe) && jitmframes == 3) ||
+		((features & JitCall) && jitcalls == 3) ||
 		((features & JitMcall) && jitmcalls == 3) ||
 		((features & JitReturn) && jitrets == 3);
 }
@@ -113,6 +114,7 @@ hostjitinit(void)
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
 		jitframes = jithelpermode("INFERNO_WIN_JIT_FRAME");
 		jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME");
+		jitcalls = jithelpermode("INFERNO_WIN_JIT_CALL");
 		jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL");
 		jitrets = jithelpermode("INFERNO_WIN_JIT_RET");
 	}
@@ -204,6 +206,7 @@ jitencode(Module *m, int index, JitEmit *e)
 	if((!jitmanaged && m->prog[index].op == IMOVP) ||
 	   (!jitframes && m->prog[index].op == IFRAME) ||
 	   (!jitmframes && m->prog[index].op == IMFRAME) ||
+	   (!jitcalls && m->prog[index].op == ICALL) ||
 	   (!jitmcalls && m->prog[index].op == IMCALL) ||
 	   (!jitrets && m->prog[index].op == IRET))
 		return 0;
@@ -213,6 +216,8 @@ jitencode(Module *m, int index, JitEmit *e)
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	if(jitmanaged >= 2 && (e->features & JitMovp) &&
 	   !jitbindmovp(e, hostjitmovp))
+		return 0;
+	if((e->features & JitCall) && !jitbindcall(e, hostjitcall, jitcalls >= 2))
 		return 0;
 	if((e->features & JitMcall) && !jitbindmcall(e, hostjitmcall, jitmcalls >= 2))
 		return 0;
@@ -224,7 +229,11 @@ jitencode(Module *m, int index, JitEmit *e)
 	   !jitbindmframe(e, hostjitmframe, jitmframes >= 2))
 		return 0;
 #endif
-	if(e->kind == JitBranch){
+	if(e->kind == JitBranch
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	   || (e->features & JitCall)
+#endif
+	){
 		pc = (uintptr)m->prog[index].d.ins;
 		base = (uintptr)m->prog;
 		off = pc-base;
@@ -514,6 +523,10 @@ jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
 			j->retfused = 1;
 			print(HOSTJIT_ARCH " JIT: %s native ret block fused\n", m->name);
 		}
+		if(!j->callfused && done > 1 && (features & JitCall)){
+			j->callfused = 1;
+			print(HOSTJIT_ARCH " JIT: %s native call block fused\n", m->name);
+		}
 		if(!j->mcallfused && done > 1 && (features & JitMcall)){
 			j->mcallfused = 1;
 			print(HOSTJIT_ARCH " JIT: %s native mcall block fused\n", m->name);
@@ -565,6 +578,8 @@ jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
 		if(features & JitReturn)
 			print(HOSTJIT_ARCH " JIT: %s native ret helper executed\n", m->name);
+		if(features & JitCall)
+			print(HOSTJIT_ARCH " JIT: %s native call helper executed\n", m->name);
 		if(features & JitMcall)
 			print(HOSTJIT_ARCH " JIT: %s native mcall helper executed\n", m->name);
 		if(features & JitFrame)
@@ -679,7 +694,7 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 	 * property: independently entered suffixes have shorter prefixes.
 	 * Only successful transferring terminals read it, before any VM call. */
 	retiring = !shortentry && (b->features & JitReturn);
-	if(!shortentry && (b->features & (JitMcall|JitReturn)))
+	if(!shortentry && (b->features & (JitMcall|JitReturn|JitCall)))
 		R.jitprefix = done-1;
 	/* A RET can free all source text and JIT metadata. Snapshot opcodes
 	 * before entry, independently of whether profiling is enabled. */
@@ -701,7 +716,7 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 		if(done <= 0)
 			return 0; /* retry first instruction in Dis */
 		exit->pc = m->prog+index+done;
-	}else if(result == JitTransferred && (b->features & JitMcall)){
+	}else if(result == JitTransferred && (b->features & (JitMcall|JitCall))){
 		/* The terminal charged its completed prefix before the
 		 * helper. Do not restore caller PC or charge it again. */
 		exit->transferred = 1;
