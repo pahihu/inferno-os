@@ -212,6 +212,59 @@ calldispatch(void)
 	puts("HOSTED64-AMD64-JIT-CALL-DISPATCH PASS");
 }
 
+/* Exercise FRAME through the real compiler and dispatch table, including
+ * native short quanta, independent suffixes and the helper slow path. */
+static void
+inlineframedispatch(void)
+{
+	Module m;
+	Inst p[2];
+	HostJitExit result;
+	Type ft, *types[] = {&ft};
+	uintptr stack[16];
+	Frame *f = (Frame*)frame;
+
+	memset(&m, 0, sizeof m);
+	memset(p, 0, sizeof p);
+	memset(&ft, 0, sizeof ft);
+	memset(stack, 0x55, sizeof stack);
+	ft.size = 64; ft.np = 1; ft.map[0] = 8;
+	m.prog = p; m.nprog = nelem(p); m.name = "InlineFrameDispatch";
+	m.type = types; m.ntype = nelem(types);
+	active.link.m = &m;
+	active.link.type = types;
+	f->t = &type; type.size = sizeof frame;
+	R.M = &active.link; R.MP = H; R.FP = (uchar*)frame;
+	R.SP = (uchar*)stack; R.TS = (uchar*)(stack+nelem(stack));
+	R.PC = p; R.IC = 1;
+	p[0].op = IMOVW; p[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[0].s.imm = 19; p[0].d.ind = 72;
+	p[1].op = IFRAME; p[1].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[1].d.ind = 64;
+	jitframeinline = 1;
+	require(hostjitcompile(&m), "compile inline FRAME");
+	require(hostjitrun(&m, 0, 1, &result) == 1 && !result.transferred &&
+		result.pc == p+1 && R.SP == (uchar*)stack && R.IC == 1,
+		"inline FRAME short quantum does not allocate");
+	R.IC = 2;
+	require(hostjitrun(&m, 0, 2, &result) == 2 && !result.transferred &&
+		result.pc == p+2 && R.PC == p && R.IC == 2 && R.FP == (uchar*)frame &&
+		R.SP == (uchar*)stack+ft.size && frame[8] == (uintptr)stack &&
+		stack[4] == (uintptr)H && ((Frame*)stack)->t == &ft,
+		"inline FRAME fused dispatch preserves quantum and pointer map");
+	R.PC = p+1; R.IC = 1; frame[9] = 77;
+	newframe = (Frame*)callerframe;
+	require(hostjitrun(&m, 1, 1, &result) == 1 && !result.transferred &&
+		result.pc == p+2 && R.IC == 1 && frame[9] == 77 &&
+		frame[8] == (uintptr)newframe && R.SP == (uchar*)stack+ft.size,
+		"inline FRAME exact boundary takes helper at independent suffix");
+	jitframeinline = 0;
+	hostjitfree(&m);
+	munmap(meta, metasize); meta = nil;
+	active.link.type = nil;
+	puts("HOSTED64-AMD64-JIT-FRAME-INLINE-DISPATCH PASS");
+}
+
 /* Profile the same completed blocks as xec, including RET snapshots
  * whose source text is now inaccessible. */
 static void
@@ -886,6 +939,7 @@ main(void)
 	require(setenv("INFERNO_WIN_JIT_TRANSFERLINK", "0", 1) == 0, "baseline before transfer links");
 	require(hostjitinit(), "initialize JIT");
 	calldispatch();
+	inlineframedispatch();
 	chaindispatch();
 	linkdispatch();
 	retlinkdispatch();

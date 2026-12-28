@@ -14,8 +14,8 @@
  */
 enum { JitMaxBytes = 512, JitBlockMax = HostJitBlockMax };
 enum { JitLinear, JitBranch, JitGuard, JitSingle, JitTail };
-enum { JitGuardFailed = 2 };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096, JitMcall = 8192, JitReturn = 16384, JitFrame = 32768, JitCall = 65536 };
+enum { JitGuardFailed = 2, JitFrameAllocated = 6 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096, JitMcall = 8192, JitReturn = 16384, JitFrame = 32768, JitCall = 65536, JitInlineFrame = 131072 };
 typedef uintptr (__attribute__((ms_abi)) *JitHelper)(WORD**, WORD**);
 typedef uintptr (__attribute__((ms_abi)) *JitLocalFrameHelper)(WORD*, void**);
 typedef uintptr (__attribute__((ms_abi)) *JitFrameHelper)(Modlink**, void**, WORD*, WORD);
@@ -905,6 +905,78 @@ static int
 jitbindframe(JitEmit *e, JitLocalFrameHelper helper, int fuse)
 {
 	return jitbindmodule(e, (uintptr)helper, JitFrame, fuse);
+}
+
+/*
+ * Fast local FRAME. The loaded module owns its type descriptors for the
+ * lifetime of its native code. Only specialize a valid immediate type
+ * index and a small, bounded pointer map. Dynamic indices and larger
+ * maps use the ordinary FRAME helper. The terminal keeps that helper as
+ * its stack-extension slow path (same resolved slots and checkpoint).
+ */
+static int
+jitinlineframe(Inst *i, JitEmit *e, Module *m, JitLocalFrameHelper helper, int fuse)
+{
+	Type *t;
+	int k, b, nroot, root[24], slow[2], end;
+	WORD off;
+
+	if(i->op != IFRAME || USRC(i->add) != AIMM ||
+	   i->s.imm < 0 || i->s.imm >= m->ntype || m->type == nil)
+		return 0;
+	t = m->type[i->s.imm];
+	if(t == nil || t->size < (WORD)sizeof(Frame) || t->size > 0x7fffffff ||
+	   t->size % sizeof(WORD) || t->np < 0 || t->np > 64)
+		return 0;
+	nroot = 0;
+	for(k = 0; k < t->np; k++)
+		for(b = 0; b < 8; b++){
+			if(!(t->map[k] & (0x80 >> b)))
+				continue;
+			off = (k*8+b)*sizeof(WORD);
+			if(off < (WORD)sizeof(Frame) || off >= t->size || nroot == nelem(root))
+				return 0;
+			root[nroot++] = off;
+		}
+	memset(e, 0, sizeof *e);
+	if(!jitframeop(i, e))
+		return 0;
+	e->n -= 3; /* retain resolved RCX=source, RDX=destination */
+	/* Compute the new stack pointer without changing SP. Both carry
+	 * and equality with TS take the shared allocation/extension path. */
+	jrawmem(e, J9, offsetof(REG, SP), 8, Jax, 0);
+	jreg(e, 0x89, J8, Jax);
+	jb(e, 0x49); jb(e, 0x81); jb(e, 0xc0); jimm(e, t->size, 4);
+	jb(e, 0x0f); jb(e, 0x82); slow[0] = e->n; jimm(e, 0, 4); /* jc */
+	jb(e, 0x4d); jb(e, 0x3b); jb(e, 0x81); jimm(e, offsetof(REG, TS), 4);
+	jb(e, 0x0f); jb(e, 0x83); slow[1] = e->n; jimm(e, 0, 4); /* jae */
+	/* No guards below here: publish the same decoder state and header
+	 * as frame(), initialize exactly the pointer slots, not scalar
+	 * locals or the not-yet-installed caller link. */
+	jrawmem(e, J9, offsetof(REG, s), 8, Jcx, 1);
+	jrawmem(e, J9, offsetof(REG, d), 8, Jdx, 1);
+	jrawmem(e, J9, offsetof(REG, m), 8, Jdx, 1);
+	jrawmem(e, J9, offsetof(REG, SP), 8, J8, 1);
+	jitload(e, AIMM, (intptr)t, 8, J11);
+	jrawmem(e, Jax, offsetof(Frame, t), 8, J11, 1);
+	jb(e, 0x45); jb(e, 0x31); jb(e, 0xdb); /* xor r11d,r11d */
+	jrawmem(e, Jax, offsetof(Frame, mr), 8, J11, 1);
+	if(nroot){
+		jitload(e, AIMM, (intptr)H, 8, J11);
+		for(k = 0; k < nroot; k++)
+			jrawmem(e, Jax, root[k], 8, J11, 1);
+	}
+	jrawmem(e, Jdx, 0, 8, Jax, 1);
+	jb(e, 0xb8); jimm(e, JitFrameAllocated, 4); jb(e, 0xc3);
+	end = e->n;
+	for(k = 0; k < nelem(slow); k++){
+		e->n = slow[k];
+		jimm(e, end-slow[k]-4, 4);
+	}
+	e->n = end;
+	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3);
+	e->features |= JitInlineFrame;
+	return jitcheckpoint(i, e) && jitbindframe(e, helper, fuse);
 }
 
 static int

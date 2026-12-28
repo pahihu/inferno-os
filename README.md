@@ -293,6 +293,16 @@ for the raw measurements and tested revision.
   and raw destination slots, then tail-jump to the shared interpreter
   allocator, preserving pointer-map initialization and stack extension.
   FRAME does not transfer control or precharge the scheduler quantum.
+  With FRAME enabled, opt in to inline allocation using
+  `INFERNO_WIN_JIT_FRAMEINLINE=1` (default off). Immediate type indices
+  with small pointer maps generate a native terminal that checks the
+  stack limit, advances SP, initializes the header and managed pointer
+  slots, and writes the raw frame pointer. Large/dynamic descriptors
+  retain the helper; stack extension uses the same tail helper. FRAME
+  modes 1/2/3 are unchanged, and the terminal is not a native linked
+  successor. The `native inline frame executed` and
+  `native frame helper executed` diagnostics distinguish the two paths. Compare them with
+  `tests/hosted64/benchmark-frame-inline.sh 5 5`.
   Local CALL is independently experimental under
   `INFERNO_WIN_JIT_CALL=1/2/3` (default off). Its helper links the caller
   and switches FP/PC using the shared interpreter call routine. Only

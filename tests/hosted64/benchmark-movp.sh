@@ -26,10 +26,10 @@ test -x "$emu"
 unset EMU
 export INFERNO_WIN_JIT_CACHE=${INFERNO_WIN_JIT_CACHE:-1}
 helper=${INFERNO_JIT_BENCH_HELPER:-MOVP}
-if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ] && [ "$helper" != TRANSFERLINK ]; then
+if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ] && [ "$helper" != TRANSFERLINK ] && [ "$helper" != FRAMEINLINE ]; then
     export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-0}
 fi
-if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ] && [ "$helper" != TRANSFERLINK ]; then
+if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ] && [ "$helper" != TRANSFERLINK ] && [ "$helper" != FRAMEINLINE ]; then
     export INFERNO_WIN_JIT_CALL=${INFERNO_WIN_JIT_CALL:-0}
 fi
 if [ "$helper" != CHAIN ]; then
@@ -98,7 +98,7 @@ case "$helper" in
         export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-3}
         export INFERNO_WIN_JIT_FRAME=${INFERNO_WIN_JIT_FRAME:-3}
         fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET FRAME=$INFERNO_WIN_JIT_FRAME";;
-    CHAIN|DIRECT|LINK|RETLINK|MULTILINK|TRANSFERLINK)
+    CHAIN|DIRECT|LINK|RETLINK|MULTILINK|TRANSFERLINK|FRAMEINLINE)
         modevar=INFERNO_WIN_JIT_$helper
         export INFERNO_WIN_JIT_MOVP=${INFERNO_WIN_JIT_MOVP:-3}
         export INFERNO_WIN_JIT_MFRAME=${INFERNO_WIN_JIT_MFRAME:-3}
@@ -109,10 +109,10 @@ case "$helper" in
         fixed="MOVP=$INFERNO_WIN_JIT_MOVP MFRAME=$INFERNO_WIN_JIT_MFRAME MCALL=$INFERNO_WIN_JIT_MCALL RET=$INFERNO_WIN_JIT_RET FRAME=$INFERNO_WIN_JIT_FRAME CALL=$INFERNO_WIN_JIT_CALL";;
     *) echo 'unknown helper benchmark' >&2; exit 1;;
 esac
-if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ] && [ "$helper" != TRANSFERLINK ]; then
+if [ "$helper" != FRAME ] && [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ] && [ "$helper" != TRANSFERLINK ] && [ "$helper" != FRAMEINLINE ]; then
     fixed="$fixed FRAME=$INFERNO_WIN_JIT_FRAME"
 fi
-if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ] && [ "$helper" != TRANSFERLINK ]; then
+if [ "$helper" != CALL ] && [ "$helper" != CHAIN ] && [ "$helper" != DIRECT ] && [ "$helper" != LINK ] && [ "$helper" != RETLINK ] && [ "$helper" != MULTILINK ] && [ "$helper" != TRANSFERLINK ] && [ "$helper" != FRAMEINLINE ]; then
     fixed="$fixed CALL=$INFERNO_WIN_JIT_CALL"
 fi
 if [ "$helper" != CHAIN ]; then
@@ -133,13 +133,20 @@ fi
 if [ "$helper" != TRANSFERLINK ]; then
     fixed="$fixed TRANSFERLINK=$INFERNO_WIN_JIT_TRANSFERLINK"
 fi
+if [ "$helper" != FRAMEINLINE ]; then
+    export INFERNO_WIN_JIT_FRAMEINLINE=${INFERNO_WIN_JIT_FRAMEINLINE:-0}
+    fixed="$fixed FRAMEINLINE=$INFERNO_WIN_JIT_FRAMEINLINE"
+fi
 mkdir -p tmp
 sed "s/^Benchrepeats: con 0;$/Benchrepeats: con $batches;/" tests/hosted64/polyhedra-probe.b > tmp/hosted64-movp-bench.b
 "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-movp-bench.dis" tmp/hosted64-movp-bench.b
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 printf '%s benchmark: %s, cache=%s, %s, %s runs/mode, %s scans/run after warmup\n' "$helper" "$platform" "$INFERNO_WIN_JIT_CACHE" "$fixed" "$reps" "$batches"
-if [ "$helper" = CHAIN ]; then
+if [ "$helper" = FRAMEINLINE ]; then
+    printf 'Modes: 0 shared FRAME helper, 1 inline FRAME allocation (both -c1)\n'
+    allmodes='0 1'
+elif [ "$helper" = CHAIN ]; then
     printf 'Modes: 0 ordinary dispatch, 1 chained native dispatch (both -c1)\n'
     allmodes='0 1'
 elif [ "$helper" = DIRECT ]; then
@@ -169,7 +176,7 @@ while [ "$i" -le "$reps" ]; do
         0) modes='0 1 2 3';; 1) modes='1 2 3 0';;
         2) modes='2 3 0 1';; 3) modes='3 0 1 2';;
     esac
-    if [ "$helper" = CHAIN ] || [ "$helper" = DIRECT ] || [ "$helper" = LINK ] || [ "$helper" = RETLINK ] || [ "$helper" = MULTILINK ] || [ "$helper" = TRANSFERLINK ]; then
+    if [ "$helper" = CHAIN ] || [ "$helper" = DIRECT ] || [ "$helper" = LINK ] || [ "$helper" = RETLINK ] || [ "$helper" = MULTILINK ] || [ "$helper" = TRANSFERLINK ] || [ "$helper" = FRAMEINLINE ]; then
         case $((i % 2)) in 0) modes='0 1';; 1) modes='1 0';; esac
     fi
     for mode in $modes; do

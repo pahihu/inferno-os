@@ -59,6 +59,7 @@ struct JitModule {
 	int fused, partial, shortreported, movpfused, mframefused, mframeextend, mcallfused;
 	int retfused, retextend, retmodule, retlast;
 	int framefused, frameextend, callfused;
+	int frameinlinereported, framehelperreported;
 	int directcallreported, directretreported, callhelperreported, rethelperreported;
 	int linkreported, retlinkreported, transferlinkreported;
 #endif
@@ -84,6 +85,7 @@ static int jitmultimax;
 int hostjitchainmode;
 static HostJitChainStats chainstats;
 static int jitmanaged, jitmframes, jitmcalls, jitrets, jitframes, jitcalls;
+static int jitframeinline;
 
 static int
 jithelpermode(char *name)
@@ -129,6 +131,7 @@ hostjitinit(void)
 		/* Helpers remain experimental pending native Windows tests. */
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
 		jitframes = jithelpermode("INFERNO_WIN_JIT_FRAME");
+		jitframeinline = jithelpermode("INFERNO_WIN_JIT_FRAMEINLINE") == 1;
 		jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME");
 		jitcalls = jithelpermode("INFERNO_WIN_JIT_CALL");
 		jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL");
@@ -226,6 +229,9 @@ jitencode(Module *m, int index, JitEmit *e)
 	   (!jitmcalls && m->prog[index].op == IMCALL) ||
 	   (!jitrets && m->prog[index].op == IRET))
 		return 0;
+	if(jitframeinline && jitframes &&
+	   jitinlineframe(&m->prog[index], e, m, hostjitframe, jitframes >= 2))
+		return e->n;
 	if(jitlink && jitdirect && jitretlink && m->prog[index].op == IRET){
 		if(!jitemitretlink(&m->prog[index], e, jittransferlink))
 			return 0;
@@ -1001,8 +1007,6 @@ jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
 		if(features & JitMcall)
 			print(HOSTJIT_ARCH " JIT: %s native mcall helper executed\n", m->name);
-		if(features & JitFrame)
-			print(HOSTJIT_ARCH " JIT: %s native frame helper executed\n", m->name);
 		if(features & JitMframe)
 			print(HOSTJIT_ARCH " JIT: %s native mframe helper executed\n", m->name);
 		if(features & JitMovp)
@@ -1269,6 +1273,15 @@ jitrun(Module *m, int index, int budget, HostJitExit *exit, int maxlinks)
 #endif
 	if(cflag > 1){
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(!shortentry && !failed && (b->features & JitFrame)){
+			if(result == JitFrameAllocated && !j->frameinlinereported){
+				j->frameinlinereported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native inline frame executed\n", m->name);
+			}else if(result != JitFrameAllocated && !j->framehelperreported){
+				j->framehelperreported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native frame helper executed\n", m->name);
+			}
+		}
 		jitreport(m, j, b, index, done, shortentry, failed, oldex, result == JitDirectTransferred);
 #else
 		jitreport(m, j, b, index, done);

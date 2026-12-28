@@ -31,6 +31,7 @@ static int callbudget, callhandoff, entrybudget = 8;
 static int retcalls, retbudget, rethandoff, bindret;
 static int framecalls, callcalls;
 static int localframecalls, bindframe;
+static Module *inlineframemodule;
 static int localcallcalls, bindcall, localcallbudget, direct;
 static void **localcallsrc;
 static Inst **localcalldst;
@@ -149,13 +150,14 @@ runfrom(Inst *inst, int n, int start)
 
 	memset(&cache, 0, sizeof cache);
 	for(k = 0; k < n; k++){
-		if(!(direct ? jitemitdirect(inst+k, &e) : jitemit(inst+k, &e))){
+		if(!(inlineframemodule && jitinlineframe(inst+k, &e, inlineframemodule, testframe, bindframe) ||
+		     (direct ? jitemitdirect(inst+k, &e) : jitemit(inst+k, &e)))){
 			check(0, "missing native lowering");
 			return 0;
 		}
 		if(bindmovp && (e.features & JitMovp))
 			check(jitbindmovp(&e, testmovp), "bind terminal MOVP helper");
-		if(e.features & JitFrame)
+		if((e.features & JitFrame) && !(e.features & JitInlineFrame))
 			check(jitbindframe(&e, testframe, bindframe), "bind FRAME helper");
 		if(e.features & JitMframe)
 			check(jitbindmframe(&e, testmframe, bindmframe), "bind MFRAME helper");
@@ -758,6 +760,83 @@ frametests(void)
 	check(!jitemit(i+1, &e), "frame header destination rejected");
 	i[1].d.ind = 64; i[1].add |= AXIMM;
 	check(!jitemit(i+1, &e), "noncanonical frame middle rejected");
+	bindframe = 0;
+}
+
+static void
+inlineframetests(void)
+{
+	Inst i[2];
+	Module m;
+	Type t, *types[] = {&t};
+	JitEmit e;
+	uintptr stack[32], original[32], slots[2];
+	int calls, k;
+
+	memset(i, 0, sizeof i);
+	memset(&m, 0, sizeof m);
+	memset(&t, 0, sizeof t);
+	m.type = types; m.ntype = 1;
+	t.size = 96; t.np = 2;
+	t.map[0] = 0x09; /* roots at words 4 and 7 */
+	t.map[1] = 0x20; /* root at word 10 */
+	i[0].op = IMOVW;
+	i[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[0].s.imm = 123; i[0].d.ind = 72;
+	i[1].op = IFRAME;
+	i[1].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[1].d.ind = 64;
+	inlineframemodule = &m;
+	bindframe = 1;
+	for(k = 0; k < nelem(stack); k++)
+		original[k] = 0x12345678+k;
+	memmove(stack, original, sizeof stack);
+	regs.SP = (uchar*)stack; regs.TS = (uchar*)(stack+nelem(stack));
+	calls = localframecalls;
+	check(run(i, 2) == JitFrameAllocated && localframecalls == calls &&
+	      regs.SP == (uchar*)stack+t.size && frame[8] == (uintptr)stack &&
+	      frame[9] == 123 && faultpc == i+2 && regs.IC == entrybudget &&
+	      regs.s == &i[1].s.imm && regs.d == &frame[8] && regs.m == regs.d,
+	      "inline frame fused allocation and decoder checkpoint");
+	for(k = 0; k < nelem(stack); k++){
+		uintptr expected = original[k];
+		if(k == 2) expected = 0;
+		if(k == 3) expected = (uintptr)&t;
+		if(k == 4 || k == 7 || k == 10) expected = (uintptr)H;
+		check(stack[k] == expected, "inline exact pointer map/header, scalar untouched");
+	}
+	/* Stack extension boundary, and unsigned overflow, before any write. */
+	memmove(stack, original, sizeof stack);
+	regs.SP = (uchar*)stack; regs.TS = regs.SP+t.size;
+	frame[9] = 77;
+	check(runfrom(i, 2, 1) == 0 && localframecalls == calls+1 &&
+	      localframesrc == &i[1].s.imm && localframedst == (void**)&frame[8] &&
+	      regs.SP == (uchar*)stack && frame[9] == 77 &&
+	      memcmp(stack, original, sizeof stack) == 0 && faultpc == i+2,
+	      "inline exact-boundary fallback, independent suffix");
+	regs.SP = (uchar*)(uintptr)-32; regs.TS = (uchar*)(uintptr)-1;
+	check(runfrom(i, 2, 1) == 0 && localframecalls == calls+2,
+	      "inline stack address overflow fallback");
+	regs.SP = (uchar*)stack; regs.TS = (uchar*)(stack+nelem(stack));
+	i[1].add = SRC(AIMM)|DST(AIND|AFP)|AXNON;
+	i[1].d.i.f = 64; i[1].d.i.s = 8;
+	frame[8] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && localframecalls == calls+2 &&
+	      regs.SP == (uchar*)stack && memcmp(stack, original, sizeof stack) == 0,
+	      "inline indirect destination guard before allocation");
+	frame[8] = (uintptr)slots; slots[1] = 0;
+	t.np = 0;
+	check(runfrom(i, 2, 1) == JitFrameAllocated && slots[1] == (uintptr)stack &&
+	      stack[4] == original[4] && frame[9] == 123, "inline pointer-free suffix");
+	i[1].s.imm = 1;
+	check(!jitinlineframe(i+1, &e, &m, testframe, 1), "inline invalid index rejected");
+	i[1].s.imm = 0; t.np = 1; t.map[0] = 0x80;
+	check(!jitinlineframe(i+1, &e, &m, testframe, 1), "inline header pointer map rejected");
+	t.size = -8;
+	check(!jitinlineframe(i+1, &e, &m, testframe, 1), "inline negative size rejected");
+	t.map[0] = 1; t.size = 48;
+	check(!jitinlineframe(i+1, &e, &m, testframe, 1), "inline out-of-frame map rejected");
+	inlineframemodule = nil;
 	bindframe = 0;
 }
 
@@ -1494,6 +1573,7 @@ main(void)
 	movpfusiontests();
 	mframetests();
 	frametests();
+	inlineframetests();
 	mcalltests();
 	calltests();
 	rettests();

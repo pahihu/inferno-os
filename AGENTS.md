@@ -72,7 +72,15 @@
   Resolve the full-width type-index slot and raw destination before entering
   the ABI tail helper. Reconstruct the canonical AXNON decoder state and
   reuse frame() including initmem and extend. FRAME is not a transfer:
-  never debit jitprefix or change FP/MP/M/PC. Local CALL is independently
+  never debit jitprefix or change FP/MP/M/PC. INFERNO_WIN_JIT_FRAMEINLINE=1
+  independently enables the immediate-type native FRAME terminal when FRAME
+  is enabled. Specialize only immutable module-owned descriptors with a
+  bounded pointer map. Resolve the destination and check SP+size for carry
+  and strict TS limit before committing; use the shared tail helper on
+  stack extension. Initialize exactly the pointer map to H and set t/mr,
+  preserve caller links and scalar slots, and publish canonical decoder
+  state. Never run this terminal as a linked successor or debit jitprefix.
+  Keep separate fast-path and helper execution evidence. Local CALL is independently
   opt-in under INFERNO_WIN_JIT_CALL=1/2/3 (default off). Accept canonical
   AXNON and relocated immediate targets within the current Dis text only.
   Guard the raw source slot and frame value, then debit the exact suffix
