@@ -473,6 +473,7 @@ extern int hostjitchainmode;
 extern int hostjitchain(Module*, int, HostJitChainExit*, HostJitProfile);
 extern const HostJitChainStats *hostjitchainstats(void);
 extern uvlong hostjitlinks(void);
+extern uvlong hostjitretlinks(void);
 extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
 extern uintptr __attribute__((ms_abi)) hostjitframe(WORD*, void**);
 extern uintptr __attribute__((ms_abi)) hostjitmframe(Modlink**, void**, WORD*, WORD);

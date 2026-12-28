@@ -322,8 +322,17 @@ for the raw measurements and tested revision.
   successor. The link checks its quantum and live frame/module bounds;
   cache suffix stubs remain independent. One native jump per dispatch is
   allowed. Guarded, FP-trapping and helper-ending successors stay in the
-  existing dispatcher, as do dynamic RET targets. Rel32 links are resolved
+  existing dispatcher. Rel32 links are resolved
   before RX publication and cannot outlive or cross their module.
+  Dynamic local RET linking is separately opt-in via
+  `INFERNO_WIN_JIT_RETLINK=1` (requires LINK=1, DIRECT=1 and an enabled
+  RET mode). Simple RET success can resolve its actual caller PC through
+  a compact, read-only per-module lookup table published with native code.
+  Validate the full-width PC range/alignment, the caller's live frame,
+  module data bound and remaining quantum before the jump. Unsupported
+  targets, root/process returns, extended frames and cleanup/module
+  returns retain the existing paths. The RETLINK row counts actual dynamic
+  return jumps (a subset of LINK); one jump per native dispatch still applies.
   The `-c3` LINK row counts executed native jumps; both original block
   profiles and exact final Dis PC/quantum are preserved.
   Array slicing and other complex operations remain interpreted.
@@ -365,7 +374,9 @@ for the raw measurements and tested revision.
   `tests/hosted64/benchmark-direct.sh 5 5` (all helpers default to mode 3,
   chaining defaults to off). Compare static native linking off/on with
   `tests/hosted64/benchmark-link.sh 5 5` (all helpers default to mode 3,
-  direct transfers on and chaining off).
+  direct transfers on and chaining off). Compare dynamic RET links with
+  `tests/hosted64/benchmark-ret-link.sh 5 5` (static links and direct transfers
+  on, all helpers default to mode 3, chaining off).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

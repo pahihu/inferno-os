@@ -505,6 +505,121 @@ linkdispatch(void)
 	puts("HOSTED64-AMD64-JIT-NATIVE-LINK-DISPATCH PASS");
 }
 
+/* A simple RET can link to its runtime return PC, but only after its
+ * own cleanup guards and a fresh validation of the caller's entry. */
+static void
+retlinkdispatch(void)
+{
+	Module m;
+	Inst p[10];
+	HostJitExit result;
+	HostJitChainExit chain;
+	Frame *f = (Frame*)frame, *cf = (Frame*)callerframe;
+	Type small;
+	int k, i;
+	Inst *bad[9];
+	struct { Heap h; uintptr values[8]; } md;
+	memset(&m, 0, sizeof m);
+	memset(p, 0, sizeof p);
+	memset(f, 0, sizeof *f);
+	memset(cf, 0, sizeof *cf);
+	memset(&small, 0, sizeof small);
+	m.prog = p; m.nprog = nelem(p); m.name = "RetLinkDispatch";
+	active.link.m = &m; active.link.prog = p;
+	R.M = &active.link; R.MP = H;
+	f->t = cf->t = &type; type.size = sizeof frame;
+	f->fp = (uchar*)cf;
+	p[0].op = IMOVW; p[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[0].s.imm = 19; p[0].d.ind = 72;
+	p[1].op = IRET; p[1].add = SRC(AXXX)|DST(AXXX)|AXNON;
+	p[3] = p[0]; p[3].s.imm = 99;
+	p[4].op = IADDW; p[4].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[4].s.imm = 1; p[4].d.ind = 72;
+	p[6] = p[0]; p[6].s.imm = 31;
+	p[8].op = IDIVW; p[8].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[8].s.imm = 0; p[8].d.ind = 72;
+	jitdirect = jitlink = jitretlink = 1;
+	require(hostjitcompile(&m), "compile dynamic RET links");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 3;
+	f->lr = p+4; callerframe[9] = 5; frame[9] = 0;
+	require(hostjitrun(&m, 0, 3, &result) == 3 && result.linked == 2 &&
+		!result.snapshot && result.linkpc == p+4 && result.transferred &&
+		R.FP == (uchar*)cf && R.SP == (uchar*)f && R.PC == p+5 &&
+		R.IC == 1 && callerframe[9] == 6 && frame[9] == 19,
+		"RET links to cached caller suffix, exact debit and stack pop");
+	R.FP = (uchar*)f; R.PC = p+1; R.IC = 2;
+	f->lr = p+6; callerframe[9] = 0;
+	require(hostjitrun(&m, 1, 2, &result) == 2 && result.linked == 1 &&
+		R.PC == p+7 && R.IC == 1 && callerframe[9] == 31,
+		"same RET site resolves a different runtime return target");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 2;
+	callerframe[9] = 5; f->lr = p+4;
+	require(hostjitrun(&m, 0, 2, &result) == 2 && !result.linked &&
+		result.snapshot && R.PC == p+4 && R.IC == 1 && callerframe[9] == 5,
+		"RET exact quantum no link");
+	small.size = 64; cf->t = &small;
+	R.FP = (uchar*)f; R.PC = p+1; R.IC = 2;
+	require(hostjitrun(&m, 1, 2, &result) == 1 && !result.linked &&
+		R.PC == p+4 && R.FP == (uchar*)cf && R.IC == 2 &&
+		callerframe[9] == 5, "RET validates caller frame bounds");
+	cf->t = nil;
+	R.FP = (uchar*)f; R.PC = p+1; R.IC = 2;
+	require(hostjitrun(&m, 1, 2, &result) == 1 && !result.linked &&
+		R.PC == p+4 && R.IC == 2, "extended caller stays in dispatcher");
+	cf->t = &type;
+	bad[0] = (Inst*)((uintptr)p-1); bad[1] = p+nelem(p);
+	bad[2] = (Inst*)((uintptr)(p+4)+1); bad[3] = &destination;
+	bad[4] = p+2; /* unsupported opcode */
+	bad[5] = p+8; /* guarded instruction */
+	bad[6] = p+1; /* another transferring terminal */
+	bad[7] = H; bad[8] = nil;
+	for(i = 0; i < nelem(bad); i++){
+		R.FP = (uchar*)f; R.PC = p+1; R.IC = 2;
+		f->lr = bad[i];
+		require(hostjitrun(&m, 1, 2, &result) == 1 && !result.linked &&
+			result.snapshot && R.PC == bad[i] && R.IC == 2 &&
+			callerframe[9] == 5, "RET rejects invalid/unsupported targets");
+	}
+	f->fp = nil; f->lr = p+4;
+	R.FP = (uchar*)f; R.PC = p+1; R.IC = 2;
+	require(hostjitrun(&m, 1, 2, &result) == 0 && !result.linked &&
+		R.IC == 2 && R.FP == (uchar*)f, "root RET never links");
+	f->fp = (uchar*)cf;
+	R.FP = (uchar*)f; R.PC = p; R.IC = 3; k = profiled;
+	require(hostjitchain(&m, 0, &chain, chainprofile) == 2 &&
+		R.IC == 1 && R.PC == p+5 && chain.pc == (uintptr)(p+4) &&
+		profiled == k+3, "linked RET preserves C chain accounting");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	/* The same-module data bound must be established by the source
+	 * dispatch; the actual indirect jump restores the RDX ABI argument. */
+	memset(&md, 0, sizeof md);
+	md.h.t = &small; small.size = sizeof md.values;
+	R.MP = (uchar*)md.values;
+	p[6].add = SRC(AIMM)|DST(AMP)|AXNON;
+	p[6].d.ind = 16;
+	p[0].add = SRC(AMP)|DST(AFP)|AXNON;
+	p[0].s.ind = 0;
+	require(hostjitcompile(&m), "compile RET module data target");
+	f->lr = p+6; R.FP = (uchar*)f; R.PC = p+1; R.IC = 2;
+	require(hostjitrun(&m, 1, 2, &result) == 1 && !result.linked &&
+		md.values[2] == 0, "RET refuses unvalidated module bound");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 3; small.size = 8;
+	require(hostjitrun(&m, 0, 3, &result) == 2 && !result.linked &&
+		md.values[2] == 0, "RET refuses undersized module bound");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 3; small.size = sizeof md.values;
+	require(hostjitrun(&m, 0, 3, &result) == 3 && result.linked == 2 &&
+		md.values[2] == 31 && R.IC == 1 && R.PC == p+7,
+		"RET links with validated module bound and restored RDX");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 3; md.values[2] = 0;
+	require(jitrun(&m, 0, 3, &result, 0) == 2 && !result.linked &&
+		R.IC == 2 && md.values[2] == 0, "C chain cap prevents RET link");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	R.MP = H;
+	/* Leave the feature enabled for the subsequent retiring helper
+	 * guard-page tests, which must never consult the dynamic table. */
+	puts("HOSTED64-AMD64-JIT-RET-LINK-DISPATCH PASS");
+}
+
 static void
 chainretire(void)
 {
@@ -586,10 +701,12 @@ main(void)
 	require(setenv("INFERNO_WIN_JIT_MCALL", "2", 1) == 0, "enable MCALL");
 	require(setenv("INFERNO_WIN_JIT_CHAIN", "1", 1) == 0, "enable chain");
 	require(setenv("INFERNO_WIN_JIT_LINK", "0", 1) == 0, "baseline before link tests");
+	require(setenv("INFERNO_WIN_JIT_RETLINK", "0", 1) == 0, "baseline before RET links");
 	require(hostjitinit(), "initialize JIT");
 	calldispatch();
 	chaindispatch();
 	linkdispatch();
+	retlinkdispatch();
 	m = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	p = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	require(m != MAP_FAILED && p != MAP_FAILED, "source pages");

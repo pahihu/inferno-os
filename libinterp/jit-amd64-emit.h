@@ -26,6 +26,7 @@ typedef struct JitEmit JitEmit;
 struct JitEmit {
 	uchar w[JitMaxBytes];
 	int n, kind, features, storelen;
+	int retlink; /* optional direct RET success RET offset plus one */
 	uint fp, mp;
 };
 
@@ -647,7 +648,7 @@ jitretbranch(JitEmit *e, int cc)
 }
 
 static int
-jitdirectret(Inst *i, JitEmit *e)
+jitdirectret(Inst *i, JitEmit *e, int link)
 {
 	int slow[3], k, end;
 	if(i->op != IRET || i->add != (SRC(AXXX)|DST(AXXX)|AXNON) ||
@@ -669,7 +670,12 @@ jitdirectret(Inst *i, JitEmit *e)
 	jrawmem(e, J9, offsetof(REG, FP), 8, J10, 1);
 	jrawmem(e, J9, offsetof(REG, SP), 8, Jcx, 1);
 	jrawmem(e, J9, offsetof(REG, PC), 8, J8, 1);
-	jb(e, 0xb8); jimm(e, JitDirectTransferred, 4); jb(e, 0xc3);
+	jb(e, 0xb8); jimm(e, JitDirectTransferred, 4);
+	if(link)
+		e->retlink = e->n+1;
+	jb(e, 0xc3);
+	if(link)
+		jimm(e, 0x90909090U, 4); /* reserved rel32 jump on fast path only */
 	end = e->n;
 	for(k = 0; k < 3; k++){
 		e->n = slow[k];
@@ -820,6 +826,8 @@ jitcheckpoint(Inst *i, JitEmit *e)
 		memmove(e->w+pc.n, e->w, e->n);
 		memmove(e->w, pc.w, pc.n);
 		e->n += pc.n;
+		if(e->retlink)
+			e->retlink += pc.n;
 	}
 	return e->n;
 }
@@ -837,8 +845,15 @@ jitemitdirect(Inst *i, JitEmit *e)
 	if(i->op == ICALL)
 		return jitdirectcall(i, e) ? jitcheckpoint(i, e) : 0;
 	if(i->op == IRET)
-		return jitdirectret(i, e) ? jitcheckpoint(i, e) : 0;
+		return jitdirectret(i, e, 0) ? jitcheckpoint(i, e) : 0;
 	return jitemit(i, e);
+}
+
+static int
+jitemitretlink(Inst *i, JitEmit *e)
+{
+	memset(e, 0, sizeof *e);
+	return jitdirectret(i, e, 1) ? jitcheckpoint(i, e) : 0;
 }
 
 /* A native prefix can freely clobber R8. Replace the final indirect

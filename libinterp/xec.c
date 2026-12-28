@@ -1888,6 +1888,7 @@ jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 		chain->runs, chain->links, chain->frame, chain->mframe,
 		chain->call, chain->mcall, chain->ret);
 	fprint(2, "AMD64 JIT LINK successors %llud\n", hostjitlinks());
+	fprint(2, "AMD64 JIT RETLINK successors %llud\n", hostjitretlinks());
 	fprint(2, "AMD64 JIT PROFILE end\n");
 }
 #endif

@@ -98,11 +98,18 @@
   guard, profile, cleanup and guard-page retirement tests passing.
   Static successor linking is opt-in via INFERNO_WIN_JIT_LINK=1. Resolve
   same-module rel32 links before RX publication; never link across a helper,
-  module change or dynamic RET target. Restrict successors to complete
+  module change. Restrict successors to complete
   nontrapping leaf suffixes with no guard/helper, validate remaining quantum
   and live frame/module bounds, reload cached suffix values normally and
   allow at most one jump per C dispatch. Account both original blocks and
   the final PC separately, never inspect link scratch after helper retirement.
+  Dynamic RET linking is separately opt-in via INFERNO_WIN_JIT_RETLINK=1
+  with LINK and DIRECT enabled. Only simple local RET success may enter
+  the immutable per-module return lookup stub. Validate full-width LR
+  range/alignment, the complete eligible suffix, remaining quantum and
+  caller bounds before an indirect jump. Preserve the committed direct
+  transfer on failure, never read the lookup table after any shared RET
+  helper, and keep the original two-block accounting and chain cap.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

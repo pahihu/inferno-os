@@ -135,7 +135,7 @@ if [ -n "$jitarch" ]; then
         # The cache backend is experimental; test it explicitly, and also
         # verify that the default reference path retains its old behavior.
         export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2 INFERNO_WIN_JIT_MFRAME=2
-        export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0
+        export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
         if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
@@ -490,6 +490,43 @@ if [ -n "$jitarch" ]; then
         retired=$(printf '%s\n' "$out" | grep -Fxc 'AMD64 JIT: JitRetTarget native ret last module reference')
         test "$retired" -gt 1
         printf '%s\n' 'HOSTED64-AMD64-JIT-LINK-RETIRE PASS'
+        # Dynamic return targets have a distinct switch and evidence.
+        # Compare both opcode and block counts with static-only linking.
+        "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-ret-link-probe.dis" tests/hosted64/jit-ret-link-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-ret-link-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-RET-LINK PASS"
+        for mode in 1 2 3; do
+            for cache in 0 1; do
+                for chain in 0 1; do
+                    for retlink in 0 1; do
+                        out=$(INFERNO_WIN_JIT_RETLINK=$retlink INFERNO_WIN_JIT_LINK=1 INFERNO_WIN_JIT_DIRECT=1 INFERNO_WIN_JIT_CHAIN=$chain INFERNO_WIN_JIT_FRAME=$mode INFERNO_WIN_JIT_CALL=$mode INFERNO_WIN_JIT_RET=$mode INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-ret-link-probe.dis </dev/null 2>&1)
+                        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-RET-LINK PASS'
+                        counts=$(printf '%s\n' "$out" | awk '/^AMD64 JIT PROFILE [a-z]/ && NF==6 || /^AMD64 JIT BLOCKS / {print}' | sort)
+                        if [ "$retlink" = 0 ]; then
+                            reference=$counts
+                            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT RETLINK successors 0'
+                        else
+                            test "$counts" = "$reference"
+                            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitRetLinkProbe native ret successor linked'
+                            printf '%s\n' "$out" | grep -E '^AMD64 JIT RETLINK successors [1-9][0-9]*$'
+                            printf '%s\n' 'HOSTED64-AMD64-JIT-RET-LINK-PROFILE-EQUIVALENCE PASS'
+                        fi
+                    done
+                done
+            done
+        done
+        # Both prerequisite switches must remain independent.
+        for mode in link direct; do
+            if [ "$mode" = link ]; then link=0; direct=1; else link=1; direct=0; fi
+            out=$(INFERNO_WIN_JIT_RETLINK=1 INFERNO_WIN_JIT_LINK=$link INFERNO_WIN_JIT_DIRECT=$direct INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_RET=2 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-ret-link-probe.dis </dev/null 2>&1)
+            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT RETLINK successors 0'
+        done
+        out=$(INFERNO_WIN_JIT_RETLINK=1 INFERNO_WIN_JIT_LINK=1 INFERNO_WIN_JIT_DIRECT=1 INFERNO_WIN_JIT_CHAIN=1 INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_RET=2 INFERNO_WIN_JIT_MCALL=2 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-ret-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-RET PASS'
+        retired=$(printf '%s\n' "$out" | grep -Fxc 'AMD64 JIT: JitRetTarget native ret last module reference')
+        test "$retired" -gt 1
+        printf '%s\n' 'HOSTED64-AMD64-JIT-RET-LINK-RETIRE PASS'
+        export INFERNO_WIN_JIT_RETLINK=1
         export INFERNO_WIN_JIT_LINK=1
         export INFERNO_WIN_JIT_DIRECT=1
         export INFERNO_WIN_JIT_CHAIN=1
