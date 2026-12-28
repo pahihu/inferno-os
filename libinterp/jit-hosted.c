@@ -59,7 +59,7 @@ struct JitModule {
 	int fused, partial, shortreported, movpfused, mframefused, mframeextend, mcallfused;
 	int retfused, retextend, retmodule, retlast;
 	int framefused, frameextend, callfused;
-	int frameinlinereported, framehelperreported;
+	int frameinlinereported, framehelperreported, mframeinlinereported, mframehelperreported;
 	int directcallreported, directretreported, callhelperreported, rethelperreported;
 	int linkreported, retlinkreported, transferlinkreported;
 #endif
@@ -85,7 +85,7 @@ static int jitmultimax;
 int hostjitchainmode;
 static HostJitChainStats chainstats;
 static int jitmanaged, jitmframes, jitmcalls, jitrets, jitframes, jitcalls;
-static int jitframeinline;
+static int jitframeinline, jitmframeinline;
 
 static int
 jithelpermode(char *name)
@@ -133,6 +133,7 @@ hostjitinit(void)
 		jitframes = jithelpermode("INFERNO_WIN_JIT_FRAME");
 		jitframeinline = jithelpermode("INFERNO_WIN_JIT_FRAMEINLINE") == 1;
 		jitmframes = jithelpermode("INFERNO_WIN_JIT_MFRAME");
+		jitmframeinline = jithelpermode("INFERNO_WIN_JIT_MFRAMEINLINE") == 1;
 		jitcalls = jithelpermode("INFERNO_WIN_JIT_CALL");
 		jitmcalls = jithelpermode("INFERNO_WIN_JIT_MCALL");
 		jitrets = jithelpermode("INFERNO_WIN_JIT_RET");
@@ -232,6 +233,9 @@ jitencode(Module *m, int index, JitEmit *e)
 	if(jitframeinline && jitframes &&
 	   jitinlineframe(&m->prog[index], e, m, hostjitframe, jitframes >= 2))
 		return e->n;
+	if(jitmframeinline && jitmframes &&
+	   jitbindinlinemframe(&m->prog[index], e, hostjitmframe, jitmframes >= 2))
+		return e->n;
 	if(jitlink && jitdirect && jitretlink && m->prog[index].op == IRET){
 		if(!jitemitretlink(&m->prog[index], e, jittransferlink))
 			return 0;
@@ -304,7 +308,7 @@ jitmultiguard(JitEmit *e)
 {
 	jb(e, 0x41); jb(e, 0x83); jb(e, 0xb9);
 	jimm(e, offsetof(REG, jitlinklimit), 4); jb(e, 0);
-	return jitretbranch(e, 14); /* jle */
+	return jitnearbranch(e, 14); /* jle */
 }
 
 static void
@@ -339,16 +343,16 @@ jitlinkentries(Module *m, JitModule *j, uchar *buf, usize words, usize *pos)
 		memset(&e, 0, sizeof e);
 		jrawmem(&e, Jcx, offsetof(Frame, fp), 8, J10, 0);
 		jreg(&e, 0x85, J10, J10);
-		fail[0] = jitretbranch(&e, 4);
+		fail[0] = jitnearbranch(&e, 4);
 		jrawmem(&e, Jcx, offsetof(Frame, t), 8, J10, 0);
 		jreg(&e, 0x85, J10, J10);
-		fail[1] = jitretbranch(&e, 4);
+		fail[1] = jitnearbranch(&e, 4);
 		jrawmem(&e, Jcx, offsetof(Frame, mr), 8, J11, 0);
 		jreg(&e, 0x85, J11, J11);
-		fail[2] = jitretbranch(&e, 5);
+		fail[2] = jitnearbranch(&e, 5);
 		jrawmem(&e, J10, offsetof(Type, np), 4, J11, 0);
 		jreg(&e, 0x85, J11, J11);
-		fail[3] = jitretbranch(&e, 5);
+		fail[3] = jitnearbranch(&e, 5);
 		jb(&e, 0xe9); jimm(&e, (intptr)b->off-(intptr)(*pos+e.n+4), 4);
 		for(k = 0; k < nelem(fail); k++)
 			jitlinkpatch(e.w, fail[k], e.n);
@@ -377,27 +381,27 @@ jitlinkedge(JitEmit *e, JitModule *j, int index, int nprog, usize pos)
 	/* cmp dword ptr [r9+remaining], target instructions; jl return */
 	jb(e, 0x41); jb(e, 0x81); jb(e, 0xb9);
 	jimm(e, offsetof(REG, jitlinkremaining), 4); jimm(e, b->n, 4);
-	fail[n++] = jitretbranch(e, 12);
+	fail[n++] = jitnearbranch(e, 12);
 	if(b->fp){
 		/* The frame may have changed at direct CALL. An extended
 		 * frame is left to the regular dispatcher (which knows TR). */
 		jrawmem(e, J9, offsetof(REG, FP), 8, J10, 0);
 		jreg(e, 0x85, J10, J10);
-		fail[n++] = jitretbranch(e, 4);
+		fail[n++] = jitnearbranch(e, 4);
 		jrawmem(e, J10, offsetof(Frame, t), 8, J11, 0);
 		jreg(e, 0x85, J11, J11);
-		fail[n++] = jitretbranch(e, 4);
+		fail[n++] = jitnearbranch(e, 4);
 		jrawmem(e, J11, offsetof(Type, size), 8, J11, 0);
 		jb(e, 0x49); jb(e, 0x81); jb(e, 0xfb); jimm(e, b->fp, 4);
 		/* all failed checks converge on the original leaf return */
-		fail[n++] = jitretbranch(e, 12);
+		fail[n++] = jitnearbranch(e, 12);
 	}
 	if(b->mp){
 		/* Module data remains unchanged. If not validated by the
 		 * source dispatch, defer to C for the full check. */
 		jrawmem(e, J9, offsetof(REG, jitlinkmp), 8, J11, 0);
 		jb(e, 0x49); jb(e, 0x81); jb(e, 0xfb); jimm(e, b->mp, 4);
-		fail[n++] = jitretbranch(e, 12);
+		fail[n++] = jitnearbranch(e, 12);
 	}
 	jb(e, 0x41); jb(e, 0xbb); jimm(e, index+1, 4);
 	if(jitmulti){
@@ -452,7 +456,7 @@ jitlinkfinish(Module *m, JitModule *j, uchar *buf, usize words, usize *pos)
 		memset(&e, 0, sizeof e);
 		if(b->kind == JitBranch){
 			jreg(&e, 0x85, Jax, Jax);
-			fall = jitretbranch(&e, 4);
+			fall = jitnearbranch(&e, 4);
 			jitlinkedge(&e, j, b->target-m->prog, m->nprog, *pos);
 			jitlinkpatch(e.w, fall, e.n);
 			jitlinkedge(&e, j, i+1, m->nprog, *pos);
@@ -507,18 +511,18 @@ jitretlinkfinish(Module *m, JitModule *j, uchar *buf, usize words, usize *pos)
 	/* Reject exhausted quantum before doing the dynamic lookup. */
 	jb(&e, 0x41); jb(&e, 0x83); jb(&e, 0xb9);
 	jimm(&e, offsetof(REG, jitlinkremaining), 4); jb(&e, 0);
-	fail[n++] = jitretbranch(&e, 14); /* jle */
+	fail[n++] = jitnearbranch(&e, 14); /* jle */
 	jrawmem(&e, J9, offsetof(REG, PC), 8, Jax, 0);
 	jb(&e, 0x49); jb(&e, 0xba); jimm(&e, (uintptr)m->prog, 8);
 	jreg(&e, 0x29, Jax, J10); /* sub rax,r10 */
 	jb(&e, 0x49); jb(&e, 0xba); jimm(&e, (uintptr)m->nprog*sizeof(Inst), 8);
 	jreg(&e, 0x39, Jax, J10);
-	fail[n++] = jitretbranch(&e, 3); /* jae, including underflow */
+	fail[n++] = jitnearbranch(&e, 3); /* jae, including underflow */
 	jb(&e, 0x31); jb(&e, 0xd2); /* xor edx,edx */
 	jb(&e, 0x41); jb(&e, 0xba); jimm(&e, sizeof(Inst), 4);
 	jb(&e, 0x49); jb(&e, 0xf7); jb(&e, 0xf2); /* div r10 */
 	jreg(&e, 0x85, Jdx, Jdx);
-	fail[n++] = jitretbranch(&e, 5); /* misaligned Dis PC */
+	fail[n++] = jitnearbranch(&e, 5); /* misaligned Dis PC */
 	jreg(&e, 0x89, J8, Jax);
 	jb(&e, 0x49); jb(&e, 0xc1); jb(&e, 0xe0); jb(&e, 4); /* index * 16 */
 	jb(&e, 0x4c); jb(&e, 0x8d); jb(&e, 0x15); /* lea r10,[rip+table] */
@@ -526,29 +530,29 @@ jitretlinkfinish(Module *m, JitModule *j, uchar *buf, usize words, usize *pos)
 	jreg(&e, 0x01, J10, J8);
 	jrawmem(&e, J10, offsetof(JitRetLink, n), 4, J11, 0);
 	jreg(&e, 0x85, J11, J11);
-	fail[n++] = jitretbranch(&e, 4); /* no eligible code */
+	fail[n++] = jitnearbranch(&e, 4); /* no eligible code */
 	jb(&e, 0x45); jb(&e, 0x39); jb(&e, 0x99);
 	jimm(&e, offsetof(REG, jitlinkremaining), 4);
-	fail[n++] = jitretbranch(&e, 12); /* insufficient quantum */
+	fail[n++] = jitnearbranch(&e, 12); /* insufficient quantum */
 	jrawmem(&e, J10, offsetof(JitRetLink, fp), 4, J11, 0);
 	jreg(&e, 0x85, J11, J11);
-	skipfp = jitretbranch(&e, 4);
+	skipfp = jitnearbranch(&e, 4);
 	jrawmem(&e, J9, offsetof(REG, FP), 8, Jcx, 0);
 	jreg(&e, 0x85, Jcx, Jcx);
-	fail[n++] = jitretbranch(&e, 4);
+	fail[n++] = jitnearbranch(&e, 4);
 	jb(&e, 0x48); jb(&e, 0x83); jb(&e, 0xf9); jb(&e, 0xff);
-	fail[n++] = jitretbranch(&e, 4);
+	fail[n++] = jitnearbranch(&e, 4);
 	jrawmem(&e, Jcx, offsetof(Frame, t), 8, Jcx, 0);
 	jreg(&e, 0x85, Jcx, Jcx);
-	fail[n++] = jitretbranch(&e, 4); /* extended caller */
+	fail[n++] = jitnearbranch(&e, 4); /* extended caller */
 	jb(&e, 0x4c); jb(&e, 0x39); jb(&e, 0x99);
 	jimm(&e, offsetof(Type, size), 4);
-	fail[n++] = jitretbranch(&e, 12);
+	fail[n++] = jitnearbranch(&e, 12);
 	jitlinkpatch(e.w, skipfp, e.n);
 	jrawmem(&e, J10, offsetof(JitRetLink, mp), 4, J11, 0);
 	jb(&e, 0x4d); jb(&e, 0x39); jb(&e, 0x99);
 	jimm(&e, offsetof(REG, jitlinkmp), 4);
-	fail[n++] = jitretbranch(&e, 12);
+	fail[n++] = jitnearbranch(&e, 12);
 	/* Commit only after every check. */
 	jb(&e, 0xff); jb(&e, 0xc0); /* inc eax */
 	if(jitmulti){
@@ -1007,8 +1011,6 @@ jitreport(Module *m, JitModule *j, JitEntry *b, int index, int done
 			print(HOSTJIT_ARCH " JIT: %s native indirect executed\n", m->name);
 		if(features & JitMcall)
 			print(HOSTJIT_ARCH " JIT: %s native mcall helper executed\n", m->name);
-		if(features & JitMframe)
-			print(HOSTJIT_ARCH " JIT: %s native mframe helper executed\n", m->name);
 		if(features & JitMovp)
 			print(HOSTJIT_ARCH " JIT: %s native movp helper executed\n", m->name);
 		if(features & JitLea)
@@ -1280,6 +1282,15 @@ jitrun(Module *m, int index, int budget, HostJitExit *exit, int maxlinks)
 			}else if(result != JitFrameAllocated && !j->framehelperreported){
 				j->framehelperreported = 1;
 				print(HOSTJIT_ARCH " JIT: %s native frame helper executed\n", m->name);
+			}
+		}
+		if(!shortentry && !failed && (b->features & JitMframe)){
+			if(result == JitFrameAllocated && !j->mframeinlinereported){
+				j->mframeinlinereported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native inline mframe executed\n", m->name);
+			}else if(result != JitFrameAllocated && !j->mframehelperreported){
+				j->mframehelperreported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native mframe helper executed\n", m->name);
 			}
 		}
 		jitreport(m, j, b, index, done, shortentry, failed, oldex, result == JitDirectTransferred);

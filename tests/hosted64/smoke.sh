@@ -135,7 +135,7 @@ if [ -n "$jitarch" ]; then
         # The cache backend is experimental; test it explicitly, and also
         # verify that the default reference path retains its old behavior.
         export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2 INFERNO_WIN_JIT_MFRAME=2
-        export INFERNO_WIN_JIT_FRAMEINLINE=0
+        export INFERNO_WIN_JIT_FRAMEINLINE=0 INFERNO_WIN_JIT_MFRAMEINLINE=0
         export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0 INFERNO_WIN_JIT_MULTILINK=0 INFERNO_WIN_JIT_TRANSFERLINK=0
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
@@ -248,6 +248,25 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MFRAME PASS'
         printf '%s\n' "$out" | grep -E '^AMD64 JIT PROFILE mframe [1-9][0-9]* 0$'
         printf '%s\n' 'HOSTED64-AMD64-JIT-MFRAME-DEFAULT-OFF PASS'
+        for mode in 1 2 3; do
+            for cache in 0 1; do
+                for inline in 0 1; do
+                    out=$(INFERNO_WIN_JIT_MFRAMEINLINE=$inline INFERNO_WIN_JIT_MFRAME=$mode INFERNO_WIN_JIT_MCALL=2 INFERNO_WIN_JIT_RET=2 INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-mframe-probe.dis </dev/null 2>&1)
+                    printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-MFRAME PASS'
+                    printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMframeTarget native mframe stack extension'
+                    profile=$(printf '%s\n' "$out" | awk '/^AMD64 JIT PROFILE total / {delete count} /^AMD64 JIT PROFILE / && NF == 6 {count[$4]=$5+$6} END {for(op in count) print op, count[op]}' | sort)
+                    if [ "$inline" = 0 ]; then
+                        reference=$profile
+                        if printf '%s\n' "$out" | grep -q 'native inline mframe executed'; then exit 1; fi
+                    else
+                        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMframeTarget native inline mframe executed'
+                        printf '%s\n' "$out" | grep -Fx 'AMD64 JIT: JitMframeTarget native mframe helper executed'
+                        test "$profile" = "$reference"
+                    fi
+                done
+            done
+        done
+        printf '%s\n' 'HOSTED64-AMD64-JIT-MFRAME-INLINE PASS'
         "$bin/limbo" -I "$ROOT/module" -I "$ROOT/tests/hosted64" -o "$ROOT/tmp/hosted64-jit-mcall-probe.dis" tests/hosted64/jit-mcall-probe.b
         out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-mcall-probe.dis </dev/null)
         test "$out" = "HOSTED64-JIT-MCALL PASS"

@@ -12,10 +12,10 @@
  * consume three resolved operand addresses (or a signed middle
  * immediate) in RCX/RDX/R8/R9 and bind their helper in R11.
  */
-enum { JitMaxBytes = 512, JitBlockMax = HostJitBlockMax };
+enum { JitMaxBytes = 768, JitBlockMax = HostJitBlockMax };
 enum { JitLinear, JitBranch, JitGuard, JitSingle, JitTail };
 enum { JitGuardFailed = 2, JitFrameAllocated = 6 };
-enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096, JitMcall = 8192, JitReturn = 16384, JitFrame = 32768, JitCall = 65536, JitInlineFrame = 131072 };
+enum { JitBranches = 1, JitShifts = 2, JitDivides = 4, JitReals = 8, JitArrays = 16, JitIndirect = 32, JitReuse = 64, JitMemOperands = 128, JitStoreElide = 256, JitLea = 512, JitIndirectBranch = 1024, JitMovp = 2048, JitMframe = 4096, JitMcall = 8192, JitReturn = 16384, JitFrame = 32768, JitCall = 65536, JitInlineFrame = 131072, JitInlineMframe = 262144 };
 typedef uintptr (__attribute__((ms_abi)) *JitHelper)(WORD**, WORD**);
 typedef uintptr (__attribute__((ms_abi)) *JitLocalFrameHelper)(WORD*, void**);
 typedef uintptr (__attribute__((ms_abi)) *JitFrameHelper)(Modlink**, void**, WORD*, WORD);
@@ -571,7 +571,7 @@ jitdirectcall(Inst *i, JitEmit *e)
  * an entry argument except for MCALL's quantum debit. No debit can
  * occur until all operand guards have succeeded. */
 static int
-jitmoduleop(Inst *i, JitEmit *e)
+jitmoduleslots(Inst *i, JitEmit *e)
 {
 	Adr a;
 	int mode;
@@ -597,6 +597,14 @@ jitmoduleop(Inst *i, JitEmit *e)
 	default:
 		return 0;
 	}
+	return 1;
+}
+
+static int
+jitmoduleop(Inst *i, JitEmit *e)
+{
+	if(!jitmoduleslots(i, e))
+		return 0;
 	if(i->op == IMCALL){
 		/* Debit the entry-specific completed prefix before MCALL can
 		 * change the quantum, block or raise. All guards are behind
@@ -638,7 +646,7 @@ jitretop(Inst *i, JitEmit *e)
 /* All slow RET branches converge before debit and the existing helper
  * tail jump. Relative offsets survive checkpoint insertion and copying. */
 static int
-jitretbranch(JitEmit *e, int cc)
+jitnearbranch(JitEmit *e, int cc)
 {
 	int off;
 	jb(e, 0x0f); jb(e, 0x80|cc);
@@ -658,13 +666,13 @@ jitdirectret(Inst *i, JitEmit *e, int link)
 	jitguard(e, 5);
 	jrawmem(e, Jcx, offsetof(Frame, t), 8, Jax, 0);
 	jreg(e, 0x85, Jax, Jax);
-	slow[0] = jitretbranch(e, 4); /* extended frame */
+	slow[0] = jitnearbranch(e, 4); /* extended frame */
 	jrawmem(e, Jcx, offsetof(Frame, mr), 8, J8, 0);
 	jreg(e, 0x85, J8, J8);
-	slow[1] = jitretbranch(e, 5); /* module return */
+	slow[1] = jitnearbranch(e, 5); /* module return */
 	jrawmem(e, Jax, offsetof(Type, np), 4, J8, 0);
 	jreg(e, 0x85, J8, J8);
-	slow[2] = jitretbranch(e, 5); /* managed references */
+	slow[2] = jitnearbranch(e, 5); /* managed references */
 	jrawmem(e, Jcx, offsetof(Frame, lr), 8, J8, 0);
 	jitdebitprefix(e);
 	jrawmem(e, J9, offsetof(REG, FP), 8, J10, 1);
@@ -983,6 +991,153 @@ static int
 jitbindmframe(JitEmit *e, JitFrameHelper helper, int fuse)
 {
 	return jitbindmodule(e, (uintptr)helper, JitMframe, fuse);
+}
+
+/* Patch a rel32 conditional branch. Positions remain valid when the
+ * precise-PC checkpoint is prepended. */
+static void
+jitpatchbranch(JitEmit *e, int at, int target)
+{
+	int end = e->n;
+	e->n = at;
+	jimm(e, target-at-4, 4);
+	e->n = end;
+}
+
+/*
+ * MFRAME's descriptor is selected by the live module reference and the
+ * signed C int conversion of W(m), not by the caller's module. Use the
+ * linked export table only for nonnegative, bounded indices; negative
+ * indices select the uncounted ext table and retain the shared helper.
+ * Resolve all slots before publishing decoder state. All subsequent
+ * slow exits share the existing helper with identical argument slots.
+ *
+ * A map of up to eight bytes fits into a single, MSB-first register.
+ * Read exactly np bytes (dtype's allocation may end at map+np).
+ * Check the header bits and the last set bit against size before any
+ * frame or SP write. No descriptor address survives the terminal.
+ */
+static int
+jitbindinlinemframe(Inst *i, JitEmit *e, JitFrameHelper helper, int fuse)
+{
+	int slow[16], ns = 0, k, loop, empty, nomap, done, end;
+	int immediate = (i->add & ARM) == AXIMM;
+
+	if(i->op != IMFRAME)
+		return 0;
+	memset(e, 0, sizeof *e);
+	if(!jitmoduleslots(i, e) || e->n > 160)
+		return 0;
+	/* R9 remains REG; the canonical slots also free volatile registers
+	 * for the dynamic type/map lookup. AXIMM uses the decoder temp. */
+	jrawmem(e, J9, offsetof(REG, s), 8, Jax, 1);
+	jrawmem(e, J9, offsetof(REG, d), 8, J10, 1);
+	if(immediate){
+		jitload(e, AIMM, (short)i->reg, 8, Jcx);
+		jrawmem(e, J9, offsetof(REG, t), 8, Jcx, 1);
+		jb(e, 0x4d); jb(e, 0x8d); jb(e, 0x81);
+		jimm(e, offsetof(REG, t), 4); /* lea r8,[r9+t] */
+	}
+	jrawmem(e, J9, offsetof(REG, m), 8, J8, 1);
+	jrawmem(e, Jax, 0, 8, J11, 0);
+	jreg(e, 0x85, J11, J11);
+	slow[ns++] = jitnearbranch(e, 4); /* host nil */
+	jb(e, 0x49); jb(e, 0x83); jb(e, 0xfb); jb(e, 0xff);
+	slow[ns++] = jitnearbranch(e, 4); /* Dis H: helper raises */
+	jrawmem(e, J8, 0, 4, Jcx, 0);
+	jb(e, 0x85); jb(e, 0xc9);
+	slow[ns++] = jitnearbranch(e, 8); /* negative ext index */
+	jb(e, 0x41); jb(e, 0x3b); jb(e, 0x8b);
+	jimm(e, offsetof(Modlink, nlinks), 4);
+	slow[ns++] = jitnearbranch(e, 13); /* signed >= nlinks */
+	jb(e, 0x48); jb(e, 0x69); jb(e, 0xc9);
+	jimm(e, sizeof(Modl), 4); /* imul rcx,rcx,sizeof(Modl) */
+	jreg(e, 0x01, J11, Jcx);
+	jrawmem(e, J11, offsetof(Modlink, links)+offsetof(Modl, frame), 8, J11, 0);
+	jreg(e, 0x85, J11, J11);
+	slow[ns++] = jitnearbranch(e, 4);
+	jb(e, 0x49); jb(e, 0x83); jb(e, 0xfb); jb(e, 0xff);
+	slow[ns++] = jitnearbranch(e, 4);
+	jrawmem(e, J11, offsetof(Type, size), 8, J10, 0);
+	jb(e, 0x49); jb(e, 0x83); jb(e, 0xfa); jb(e, sizeof(Frame));
+	slow[ns++] = jitnearbranch(e, 2); /* unsigned below header */
+	jb(e, 0x49); jb(e, 0x81); jb(e, 0xfa); jimm(e, 0x7fffffff, 4);
+	slow[ns++] = jitnearbranch(e, 7); /* negative or too large */
+	jb(e, 0x41); jb(e, 0xf6); jb(e, 0xc2); jb(e, sizeof(WORD)-1);
+	slow[ns++] = jitnearbranch(e, 5);
+	jrawmem(e, J11, offsetof(Type, np), 4, Jcx, 0);
+	jb(e, 0x83); jb(e, 0xf9); jb(e, 8);
+	slow[ns++] = jitnearbranch(e, 7); /* negative or >8 */
+	jb(e, 0x45); jb(e, 0x31); jb(e, 0xc0);
+	jb(e, 0x85); jb(e, 0xc9);
+	empty = jitnearbranch(e, 4);
+	jb(e, 0x49); jb(e, 0x8d); jb(e, 0x93);
+	jimm(e, offsetof(Type, map), 4);
+	loop = e->n;
+	jrawmem(e, Jdx, 0, 1, Jax, 0);
+	jb(e, 0x49); jb(e, 0xc1); jb(e, 0xe0); jb(e, 8);
+	jreg(e, 0x09, J8, Jax);
+	jb(e, 0x48); jb(e, 0xff); jb(e, 0xc2);
+	jb(e, 0xff); jb(e, 0xc9);
+	jitpatchbranch(e, jitnearbranch(e, 5), loop);
+	jrawmem(e, J11, offsetof(Type, np), 4, Jcx, 0);
+	jb(e, 0xf7); jb(e, 0xd9); /* neg ecx */
+	jb(e, 0xc1); jb(e, 0xe1); jb(e, 3); /* shl ecx,3 */
+	jb(e, 0x49); jb(e, 0xd3); jb(e, 0xe0); /* shl r8,cl */
+	jitpatchbranch(e, empty, e->n);
+	jreg(e, 0x85, J8, J8);
+	nomap = jitnearbranch(e, 4);
+	jreg(e, 0x89, Jdx, J8);
+	jb(e, 0x48); jb(e, 0xc1); jb(e, 0xea); jb(e, 64-sizeof(Frame)/sizeof(WORD));
+	slow[ns++] = jitnearbranch(e, 5); /* map must not cover the header */
+	jb(e, 0x49); jb(e, 0x0f); jb(e, 0xbc); jb(e, 0xc0); /* bsf rax,r8 */
+	jb(e, 0x83); jb(e, 0xf0); jb(e, 63); /* xor eax,63 */
+	jb(e, 0x48); jb(e, 0xc1); jb(e, 0xe0); jb(e, 3);
+	jreg(e, 0x39, Jax, J10);
+	slow[ns++] = jitnearbranch(e, 3); /* last root outside size */
+	jitpatchbranch(e, nomap, e->n);
+	jrawmem(e, J9, offsetof(REG, SP), 8, Jax, 0);
+	jreg(e, 0x01, J10, Jax);
+	slow[ns++] = jitnearbranch(e, 2); /* carry */
+	jb(e, 0x4d); jb(e, 0x3b); jb(e, 0x91); jimm(e, offsetof(REG, TS), 4);
+	slow[ns++] = jitnearbranch(e, 3); /* >= TS */
+	/* Valid descriptor and space. Commit using the same store order as
+	 * mframe(), without touching caller links, scalar slots or IC. */
+	jrawmem(e, J9, offsetof(REG, SP), 8, J10, 1);
+	jrawmem(e, Jax, offsetof(Frame, t), 8, J11, 1);
+	jb(e, 0x31); jb(e, 0xd2);
+	jrawmem(e, Jax, offsetof(Frame, mr), 8, Jdx, 1);
+	loop = e->n;
+	jreg(e, 0x85, J8, J8);
+	done = jitnearbranch(e, 4);
+	jb(e, 0x49); jb(e, 0x0f); jb(e, 0xbd); jb(e, 0xc8); /* bsr rcx,r8 */
+	jb(e, 0x49); jb(e, 0x0f); jb(e, 0xb3); jb(e, 0xc8); /* btr r8,rcx */
+	jb(e, 0x83); jb(e, 0xf1); jb(e, 63);
+	jb(e, 0x48); jb(e, 0xc7); jb(e, 0x04); jb(e, 0xc8);
+	jimm(e, -1, 4); /* mov qword [rax+rcx*8],H */
+	jb(e, 0xe9); end = e->n; jimm(e, loop-end-4, 4);
+	jitpatchbranch(e, done, e->n);
+	jrawmem(e, J9, offsetof(REG, d), 8, Jdx, 0);
+	jrawmem(e, Jdx, 0, 8, Jax, 1);
+	jb(e, 0xb8); jimm(e, JitFrameAllocated, 4); jb(e, 0xc3);
+	end = e->n;
+	for(k = 0; k < ns; k++)
+		jitpatchbranch(e, slow[k], end);
+	/* Recreate the helper ABI; it owns extend(), error and negative
+	 * export semantics. No SP/destination changes occurred on this path. */
+	jrawmem(e, J9, offsetof(REG, s), 8, Jcx, 0);
+	jrawmem(e, J9, offsetof(REG, d), 8, Jdx, 0);
+	if(immediate){
+		jb(e, 0x45); jb(e, 0x31); jb(e, 0xc0);
+		jitload(e, AIMM, (short)i->reg, 8, J9);
+	}else{
+		jrawmem(e, J9, offsetof(REG, m), 8, J8, 0);
+		jb(e, 0x45); jb(e, 0x31); jb(e, 0xc9);
+	}
+	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3);
+	e->kind = JitSingle;
+	e->features |= JitMframe|JitInlineMframe;
+	return jitcheckpoint(i, e) && jitbindmframe(e, helper, fuse);
 }
 
 static int

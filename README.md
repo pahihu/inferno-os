@@ -272,7 +272,17 @@ for the raw measurements and tested revision.
   frame allocation (MFRAME) is experimental with the same modes under
   `INFERNO_WIN_JIT_MFRAME=1/2/3` (default off). Its helper resolves the three
   operands and invokes the interpreter's existing frame allocation and stack
-  extension, including pointer-map initialization. Module calls (MCALL)
+  extension, including pointer-map initialization. Independently opt in
+  with `INFERNO_WIN_JIT_MFRAMEINLINE=1` (requires MFRAME enabled).
+  The native terminal resolves nonnegative bounded link indices from
+  the live module, checks the dynamic descriptor and stack space, and
+  initializes maps of up to eight bytes with no C call. Negative export
+  indices, larger maps, stack extension and error cases remain on the
+  shared helper path. No foreign descriptor is cached, and MFRAME modes
+  1/2/3, transfer and quantum semantics are unchanged. Compare
+  `native inline mframe executed` with `native mframe helper executed`;
+  benchmark with `tests/hosted64/benchmark-mframe-inline.sh 5 5`.
+  Module calls (MCALL)
   are experimental with the same modes under `INFERNO_WIN_JIT_MCALL=1/2/3`
   (default off). Its helper shares the interpreter module-call implementation,
   including builtin calls and scheduler handoff. The distinct transferred

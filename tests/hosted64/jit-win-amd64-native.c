@@ -26,7 +26,7 @@ static uintptr frame[32], data[32];
 static uchar *code;
 static usize pagesize;
 static int fails;
-static int helpercalls, bindmovp, bindmframe, bindmcall;
+static int helpercalls, bindmovp, bindmframe, bindmcall, inlinemframe;
 static int callbudget, callhandoff, entrybudget = 8;
 static int retcalls, retbudget, rethandoff, bindret;
 static int framecalls, callcalls;
@@ -150,7 +150,8 @@ runfrom(Inst *inst, int n, int start)
 
 	memset(&cache, 0, sizeof cache);
 	for(k = 0; k < n; k++){
-		if(!(inlineframemodule && jitinlineframe(inst+k, &e, inlineframemodule, testframe, bindframe) ||
+		if(!(inlinemframe && jitbindinlinemframe(inst+k, &e, testmframe, bindmframe) ||
+		     inlineframemodule && jitinlineframe(inst+k, &e, inlineframemodule, testframe, bindframe) ||
 		     (direct ? jitemitdirect(inst+k, &e) : jitemit(inst+k, &e)))){
 			check(0, "missing native lowering");
 			return 0;
@@ -159,7 +160,7 @@ runfrom(Inst *inst, int n, int start)
 			check(jitbindmovp(&e, testmovp), "bind terminal MOVP helper");
 		if((e.features & JitFrame) && !(e.features & JitInlineFrame))
 			check(jitbindframe(&e, testframe, bindframe), "bind FRAME helper");
-		if(e.features & JitMframe)
+		if((e.features & JitMframe) && !(e.features & JitInlineMframe))
 			check(jitbindmframe(&e, testmframe, bindmframe), "bind MFRAME helper");
 		if((e.features & JitCall) && !direct)
 			check(jitbindcall(&e, testcall, bindcall), "bind CALL helper");
@@ -695,6 +696,151 @@ mframetests(void)
 	i[1].s.ind = 16; i[1].d.ind = 0;
 	check(!jitemit(i+1, &e), "mframe frame header destination rejected");
 	bindmframe = 0;
+}
+
+static void
+inlinemframetests(void)
+{
+	Inst i[2];
+	Modlink ml, ml2;
+	Type t, t2;
+	uintptr stack[80], original[80], slots[3];
+	int calls, k;
+
+	memset(i, 0, sizeof i);
+	memset(&ml, 0, sizeof ml);
+	memset(&ml2, 0, sizeof ml2);
+	memset(&t, 0, sizeof t);
+	memset(&t2, 0, sizeof t2);
+	ml.nlinks = ml2.nlinks = 1;
+	ml.links[0].frame = &t;
+	ml2.links[0].frame = &t2;
+	t.size = 96; t.np = 2;
+	t.map[0] = 9; t.map[1] = 0x20;
+	t.map[2] = 0xff; /* bytes outside np must never be used */
+	t2.size = 512; t2.np = 8; t2.map[7] = 1;
+	for(k = 0; k < nelem(stack); k++)
+		original[k] = 0x12345000+k;
+	memmove(stack, original, sizeof stack);
+	i[0].op = IMOVW;
+	i[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	i[0].s.imm = 123; i[0].d.ind = 72;
+	i[1].op = IMFRAME;
+	i[1].add = SRC(AFP)|DST(AFP)|AXIMM;
+	i[1].s.ind = 64; i[1].d.ind = 80; i[1].reg = 0;
+	frame[8] = (uintptr)&ml;
+	regs.SP = (uchar*)stack; regs.TS = (uchar*)(stack+nelem(stack));
+	inlinemframe = bindmframe = 1;
+	calls = framecalls;
+	check(run(i, 2) == JitFrameAllocated && framecalls == calls &&
+	      regs.SP == (uchar*)stack+t.size && frame[10] == (uintptr)stack &&
+	      frame[9] == 123 && faultpc == i+2 && regs.IC == entrybudget &&
+	      regs.s == &frame[8] && regs.d == &frame[10] &&
+	      regs.m == &regs.t && regs.t == 0,
+	      "inline mframe fused immediate allocation and decoder state");
+	for(k = 0; k < nelem(stack); k++){
+		uintptr expected = original[k];
+		if(k == 2) expected = 0;
+		if(k == 3) expected = (uintptr)&t;
+		if(k == 4 || k == 7 || k == 10) expected = (uintptr)H;
+		check(stack[k] == expected, "inline mframe exact pointer map/header");
+	}
+	/* Resolve a different live module and an aliased full-width index.
+	 * MFRAME narrows W(m) to signed int, not a signed 64-bit index. */
+	memmove(stack, original, sizeof stack);
+	regs.SP = (uchar*)stack;
+	frame[8] = (uintptr)&ml2; frame[10] = (uintptr)1<<40;
+	frame[9] = 77;
+	i[1].add = SRC(AFP)|DST(AFP)|AXNON;
+	check(runfrom(i, 2, 1) == JitFrameAllocated && framecalls == calls &&
+	      frame[10] == (uintptr)stack && regs.m == &frame[10] &&
+	      ((Frame*)stack)->t == &t2 && stack[63] == (uintptr)H &&
+	      stack[62] == original[62] && frame[9] == 77,
+	      "inline mframe live module, aliased index and eighth map byte");
+	/* Exact boundary and wrap go to the unchanged shared helper. */
+	memmove(stack, original, sizeof stack);
+	regs.SP = (uchar*)stack; regs.TS = regs.SP+t.size;
+	frame[8] = (uintptr)&ml; frame[10] = 0;
+	check(runfrom(i, 2, 1) == 0 && framecalls == calls+1 &&
+	      frameindex == 0 && framemid == (WORD*)&frame[10] &&
+	      regs.SP == (uchar*)stack && memcmp(stack, original, sizeof stack) == 0,
+	      "inline mframe boundary helper and independent suffix");
+	regs.SP = (uchar*)(uintptr)-32; regs.TS = (uchar*)(uintptr)-1;
+	frame[10] = 0;
+	check(runfrom(i, 2, 1) == 0 && framecalls == calls+2,
+	      "inline mframe address overflow fallback");
+	regs.SP = (uchar*)stack; regs.TS = (uchar*)(stack+nelem(stack));
+	i[1].add = SRC(AFP)|DST(AFP)|AXIMM; i[1].reg = (ushort)-1;
+	check(runfrom(i, 2, 1) == 0 && framecalls == calls+3 &&
+	      frameindex == -1 && framemid == nil, "inline mframe signed export fallback");
+	i[1].reg = 1;
+	check(runfrom(i, 2, 1) == 0 && framecalls == calls+4 &&
+	      frameindex == 1, "inline mframe out of range fallback");
+	i[1].reg = 0; frame[8] = (uintptr)H;
+	check(runfrom(i, 2, 1) == 0 && framecalls == calls+5,
+	      "inline mframe NIL module helper");
+	frame[8] = (uintptr)&ml;
+	t.np = 9;
+	check(runfrom(i, 2, 1) == 0 && framecalls == calls+6,
+	      "inline mframe oversized map fallback without reading");
+	t.np = 1; t.map[0] = 0x80;
+	check(runfrom(i, 2, 1) == 0 && framecalls == calls+7,
+	      "inline mframe header map fallback");
+	t.map[0] = 1; t.size = 48;
+	check(runfrom(i, 2, 1) == 0 && framecalls == calls+8,
+	      "inline mframe out-of-frame map fallback");
+	t.size = -8;
+	check(runfrom(i, 2, 1) == 0 && framecalls == calls+9,
+	      "inline mframe negative size fallback");
+	check(regs.SP == (uchar*)stack && memcmp(stack, original, sizeof stack) == 0,
+	      "all inline mframe slow paths leave stack untouched");
+	t.size = 64; t.np = 0;
+	i[1].add = SRC(AIND|AMP)|DST(AIND|AFP)|AXINM;
+	i[1].s.i.f = 24; i[1].s.i.s = 0;
+	i[1].d.i.f = 64; i[1].d.i.s = 16;
+	i[1].reg = 32; data[4] = 0;
+	data[3] = (uintptr)slots; slots[0] = (uintptr)&ml;
+	frame[8] = (uintptr)H;
+	check(run(i, 2) == JitGuardFailed && framecalls == calls+9 &&
+	      regs.SP == (uchar*)stack && faultpc == i+2,
+	      "inline mframe destination guard preserves prefix");
+	frame[8] = (uintptr)slots;
+	check(runfrom(i, 2, 1) == JitFrameAllocated && slots[2] == (uintptr)stack &&
+	      regs.m == &data[4] && stack[4] == original[4],
+	      "inline mframe indirect slots and pointer-free descriptor");
+	/* A frame-index slot aliases the source/destination only until
+	 * allocation; the source module must be consumed before the store. */
+	regs.SP = (uchar*)stack;
+	i[1].add = SRC(AFP)|DST(AFP)|AXINF;
+	i[1].s.ind = i[1].d.ind = 64; i[1].reg = 80;
+	frame[8] = (uintptr)&ml; frame[10] = (uintptr)1<<40;
+	check(runfrom(i, 2, 1) == JitFrameAllocated && frame[8] == (uintptr)stack &&
+	      regs.m == &frame[10] && framecalls == calls+9, "inline mframe source/destination alias");
+#ifndef _WIN64
+	{
+		/* dtype allocates exactly the map length. A single byte at a
+		 * page boundary proves the native reader does not load a word. */
+		uchar *pages = mmap(nil, pagesize*2, PROT_READ|PROT_WRITE,
+			MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+		Type *edge;
+		check(pages != MAP_FAILED, "inline mframe map guard allocation");
+		if(pages != MAP_FAILED){
+			edge = (Type*)(pages+pagesize - offsetof(Type, map)-1);
+			t.size = 64; t.np = 1; t.map[0] = 8;
+			memmove(edge, &t, offsetof(Type, map)+1);
+			if(mprotect(pages+pagesize, pagesize, PROT_NONE) == 0){
+				ml.links[0].frame = edge;
+				frame[8] = (uintptr)&ml; frame[10] = 0;
+				regs.SP = (uchar*)stack;
+				check(runfrom(i, 2, 1) == JitFrameAllocated && stack[4] == (uintptr)H,
+				      "inline mframe reads only np map bytes");
+			}else
+				check(0, "inline mframe map guard protection");
+			munmap(pages, pagesize*2);
+		}
+	}
+#endif
+	inlinemframe = bindmframe = 0;
 }
 
 static void
@@ -1572,6 +1718,7 @@ main(void)
 	movptests();
 	movpfusiontests();
 	mframetests();
+	inlinemframetests();
 	frametests();
 	inlineframetests();
 	mcalltests();

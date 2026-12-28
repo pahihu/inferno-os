@@ -47,7 +47,17 @@
   allocation; preserve the exact signed immediate/aliased index semantics.
   Reconstruct R.s/d/m and invoke the shared frame allocator; never infer or
   allocate a frame as a managed heap reference. An MFRAME terminal may change SP/TS/EX
-  through extend(), but must not transfer FP/MP/M/PC. MCALL is opt-in via
+  through extend(), but must not transfer FP/MP/M/PC.
+  INFERNO_WIN_JIT_MFRAMEINLINE=1 (requires MFRAME mode 1/2/3, default off)
+  resolves the descriptor from the live module and the interpreter's
+  signed int conversion of W(m). Only the counted nonnegative link table
+  is inlined; negative ext indices and unsupported descriptors use the
+  helper. Resolve all operand addresses before publishing canonical
+  decoder slots, read exactly np map bytes (up to eight), and guard header
+  bits, last root, size, stack carry and strict TS limit before SP/frame
+  writes. Never cache a foreign descriptor or transfer FP/MP/M/PC, debit
+  jitprefix, or enter as a linked successor. Preserve the helper ABI and
+  distinguish actual inline and helper execution. MCALL is opt-in via
   INFERNO_WIN_JIT_MCALL=1/2/3 (standalone/fused/fused-only, default off).
   Use the same slot/checkpoint protocol and shared interpreter call
   implementation. R9 addresses REG; the per-dispatch jitprefix is set

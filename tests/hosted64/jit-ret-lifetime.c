@@ -15,6 +15,7 @@ static usize pagesize, metasize;
 static void *meta;
 static Inst destination;
 static Frame *newframe;
+static int mframeslow;
 static int localret, reclaimbudget = 1, reclaimend = 2, mcallhandoff;
 static Inst *reclaimpc = &destination;
 static int profiled, profilecalls, profileframes, profilerets, profilesnapshot;
@@ -95,8 +96,11 @@ hostjitframe(WORD *s, void **d)
 uintptr __attribute__((ms_abi))
 hostjitmframe(Modlink **s, void **d, WORD *m, WORD i)
 {
-	USED(s); USED(d); USED(m); USED(i);
-	abort();
+	require(mframeslow && s == (Modlink**)&frame[8] && d == (void**)&frame[10] &&
+		m == nil && i == 0 && newframe != nil, "MFRAME slow ABI");
+	*d = newframe;
+	mframeslow++;
+	return 0;
 }
 
 uintptr __attribute__((ms_abi))
@@ -263,6 +267,57 @@ inlineframedispatch(void)
 	munmap(meta, metasize); meta = nil;
 	active.link.type = nil;
 	puts("HOSTED64-AMD64-JIT-FRAME-INLINE-DISPATCH PASS");
+}
+
+static void
+inlinemframedispatch(void)
+{
+	Module m;
+	Inst p[2];
+	HostJitExit result;
+	Type ft;
+	Modlink callee;
+	uintptr stack[16];
+	Frame *f = (Frame*)frame;
+
+	memset(&m, 0, sizeof m);
+	memset(p, 0, sizeof p);
+	memset(&ft, 0, sizeof ft);
+	memset(&callee, 0, sizeof callee);
+	memset(stack, 0x55, sizeof stack);
+	ft.size = 64; ft.np = 1; ft.map[0] = 8;
+	callee.nlinks = 1; callee.links[0].frame = &ft;
+	m.prog = p; m.nprog = nelem(p); m.name = "InlineMframeDispatch";
+	active.link.m = &m;
+	f->t = &type; type.size = sizeof frame;
+	R.M = &active.link; R.MP = H; R.FP = (uchar*)frame;
+	R.SP = (uchar*)stack; R.TS = (uchar*)(stack+nelem(stack));
+	R.PC = p; R.IC = 1; frame[8] = (uintptr)&callee;
+	p[0].op = IMOVW; p[0].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[0].s.imm = 19; p[0].d.ind = 72;
+	p[1].op = IMFRAME; p[1].add = SRC(AFP)|DST(AFP)|AXIMM;
+	p[1].s.ind = 64; p[1].d.ind = 80;
+	jitmframes = 2; jitmframeinline = 1;
+	require(hostjitcompile(&m), "compile inline MFRAME");
+	require(hostjitrun(&m, 0, 1, &result) == 1 && !result.transferred &&
+		result.pc == p+1 && R.SP == (uchar*)stack && R.IC == 1,
+		"inline MFRAME short quantum does not allocate");
+	R.IC = 2;
+	require(hostjitrun(&m, 0, 2, &result) == 2 && !result.transferred &&
+		result.pc == p+2 && R.PC == p && R.IC == 2 && R.FP == (uchar*)frame &&
+		R.M == &active.link && R.MP == H && R.SP == (uchar*)stack+ft.size &&
+		frame[10] == (uintptr)stack && stack[4] == (uintptr)H &&
+		((Frame*)stack)->t == &ft, "inline MFRAME nontransferring dispatch");
+	R.PC = p+1; R.IC = 1; frame[9] = 77;
+	newframe = (Frame*)callerframe; mframeslow = 1;
+	require(hostjitrun(&m, 1, 1, &result) == 1 && !result.transferred &&
+		result.pc == p+2 && R.IC == 1 && frame[9] == 77 &&
+		frame[10] == (uintptr)newframe && R.SP == (uchar*)stack+ft.size &&
+		mframeslow == 2, "inline MFRAME exact boundary helper suffix");
+	mframeslow = 0; jitmframeinline = jitmframes = 0;
+	hostjitfree(&m);
+	munmap(meta, metasize); meta = nil;
+	puts("HOSTED64-AMD64-JIT-MFRAME-INLINE-DISPATCH PASS");
 }
 
 /* Profile the same completed blocks as xec, including RET snapshots
@@ -940,6 +995,7 @@ main(void)
 	require(hostjitinit(), "initialize JIT");
 	calldispatch();
 	inlineframedispatch();
+	inlinemframedispatch();
 	chaindispatch();
 	linkdispatch();
 	retlinkdispatch();
