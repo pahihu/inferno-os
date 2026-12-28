@@ -145,6 +145,12 @@
   linked guard failure count only its completed prefix, and exclude zero
   length attempts from the profile and chain cap. Use R.PC for a final
   successful transfer, and subtract only quantum not already debited.
+  INFERNO_WIN_JIT_LINKFAST=1 is opt-in. The successful unprofiled
+  linked-return accounting path must preserve the complete ordered trace,
+  final PC and exact prefix debit. All partial/deferred exits and
+  diagnostic/profiling modes use the original accounting path. Use the
+  combined benchmark-tune.sh matrix, rather than a single workload, when
+  qualifying default changes on native Windows.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

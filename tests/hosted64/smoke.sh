@@ -41,8 +41,9 @@ if [ "$platform" = Linux/amd64 ]; then
     printf "%s\n" "HOSTED64-DAS-AMD64 PASS"
     cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
         tests/hosted64/jit-ret-lifetime.c -o "$ROOT/tmp/hosted64-jit-ret-lifetime"
-    INFERNO_WIN_JIT_DIRECT=0 "$ROOT/tmp/hosted64-jit-ret-lifetime"
-    INFERNO_WIN_JIT_DIRECT=1 "$ROOT/tmp/hosted64-jit-ret-lifetime"
+    INFERNO_WIN_JIT_LINKFAST=0 INFERNO_WIN_JIT_DIRECT=0 "$ROOT/tmp/hosted64-jit-ret-lifetime"
+    INFERNO_WIN_JIT_LINKFAST=0 INFERNO_WIN_JIT_DIRECT=1 "$ROOT/tmp/hosted64-jit-ret-lifetime"
+    INFERNO_WIN_JIT_LINKFAST=1 INFERNO_WIN_JIT_DIRECT=1 "$ROOT/tmp/hosted64-jit-ret-lifetime"
 fi
 $cc -std=gnu11 -I "$ROOT/$platform/include" -I "$ROOT/include" -I "$ROOT/libinterp" \
     tests/hosted64/jit-emit.c -o "$ROOT/tmp/hosted64-jit-emit$exe"
@@ -136,7 +137,7 @@ if [ -n "$jitarch" ]; then
         # verify that the default reference path retains its old behavior.
         export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2 INFERNO_WIN_JIT_MFRAME=2
         export INFERNO_WIN_JIT_FRAMEINLINE=0 INFERNO_WIN_JIT_MFRAMEINLINE=0
-        export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0 INFERNO_WIN_JIT_MULTILINK=0 INFERNO_WIN_JIT_TRANSFERLINK=0
+        export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0 INFERNO_WIN_JIT_MULTILINK=0 INFERNO_WIN_JIT_TRANSFERLINK=0 INFERNO_WIN_JIT_LINKFAST=0
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
         if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
@@ -638,6 +639,16 @@ if [ -n "$jitarch" ]; then
         printf '%s\n' 'HOSTED64-AMD64-JIT-TRANSFERLINK-RETIRE PASS'
         out=$(INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_RET=2 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-call-probe.dis </dev/null 2>&1)
         printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-CALL PASS'
+        # Exercise the unprofiled successful-link path and exceptional exits.
+        for chain in 0 1; do
+            for transfers in 0 1; do
+                out=$(INFERNO_WIN_JIT_LINKFAST=1 INFERNO_WIN_JIT_CHAIN=$chain INFERNO_WIN_JIT_TRANSFERLINK=$transfers INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_RET=2 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-jit-transferlink-probe.dis </dev/null)
+                test "$out" = 'HOSTED64-JIT-TRANSFERLINK PASS'
+            done
+        done
+        out=$(INFERNO_WIN_JIT_LINKFAST=1 INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_RET=2 INFERNO_WIN_JIT_MCALL=2 "$emu" -r "$ROOT" -c1 -d /tmp/hosted64-jit-ret-probe.dis </dev/null)
+        test "$out" = 'HOSTED64-JIT-RET PASS'
+        printf '%s\n' 'HOSTED64-AMD64-JIT-LINKFAST PASS'
         # Qualify the application and loader tests with chaining and all helpers enabled.
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-2}
         export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-2}

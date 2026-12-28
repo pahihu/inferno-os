@@ -997,10 +997,14 @@ main(void)
 	inlineframedispatch();
 	inlinemframedispatch();
 	chaindispatch();
+	if(jitlinkfast)
+		cflag = 1;
 	linkdispatch();
 	retlinkdispatch();
 	multilinkdispatch();
 	transferlinkdispatch();
+	if(jitlinkfast)
+		puts("HOSTED64-AMD64-JIT-LINKFAST-DISPATCH PASS");
 	m = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	p = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	require(m != MAP_FAILED && p != MAP_FAILED, "source pages");

@@ -375,6 +375,10 @@ for the raw measurements and tested revision.
   debits its own exact prefix; the dispatcher accounts the remainder.
   The TRANSFERLINK profiling row counts completed linked CALL/RET
   successors, excluding deferred entries and partial prefixes.
+  Opt-in `INFERNO_WIN_JIT_LINKFAST=1` uses reduced accounting for
+  successful native links in unprofiled `-c1` execution. Ordered exit
+  traces, final PC and quantum remain identical; failed guards, deferred
+  returns and `-c2`/`-c3` use the original accounting path.
   The `-c3` LINK row counts completed native successor blocks; both original block
   profiles and exact final Dis PC/quantum are preserved.
   Array slicing and other complex operations remain interpreted.
@@ -424,6 +428,15 @@ for the raw measurements and tested revision.
   Compare leaf-only and intermediate direct transfer linking with
   `tests/hosted64/benchmark-transferlink.sh 5 5`
   (MULTILINK, LINK, DIRECT and RETLINK on, helpers mode 3, chaining off).
+  For combined tuning run `tests/hosted64/benchmark-tune.sh 5 5`
+  from Git Bash/MSYS after building. It resets all experimental switches
+  for each profile, rotates the order, validates arithmetic and call
+  checksums plus the real Polyhedra probe, and reports raw timings and
+  six workload medians. An optional third argument selects profiles,
+  e.g. `"interp reference inline multi transfer linkfast"`.
+  Linux requires the Microsoft-ABI verification build. Select Windows
+  defaults only after native measurements and smoke/GUI regression;
+  the new accounting path remains opt-in.
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

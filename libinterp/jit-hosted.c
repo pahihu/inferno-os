@@ -80,6 +80,7 @@ static int nslots = JitSlots;
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
 static int jitoptimize, jitdirect, jitlink, jitretlink, jitmulti, jittransferlink;
+static int jitlinkfast;
 static uvlong jitlinks, jitretlinks, jitmultiruns, jittransferlinks;
 static int jitmultimax;
 int hostjitchainmode;
@@ -127,6 +128,7 @@ hostjitinit(void)
 		jitmulti = jitlink && jithelpermode("INFERNO_WIN_JIT_MULTILINK") == 1;
 		jittransferlink = jitmulti && jitdirect &&
 			jithelpermode("INFERNO_WIN_JIT_TRANSFERLINK") == 1;
+		jitlinkfast = jithelpermode("INFERNO_WIN_JIT_LINKFAST") == 1;
 		hostjitchainmode = jithelpermode("INFERNO_WIN_JIT_CHAIN") == 1;
 		/* Helpers remain experimental pending native Windows tests. */
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
@@ -1168,6 +1170,32 @@ jitrun(Module *m, int index, int budget, HostJitExit *exit, int maxlinks)
 		Inst *pc;
 		if(transfer)
 			debited = done-1;
+		/* Normal unprofiled completion: no partial entries or reports.
+		 * Preserve the ordered exit trace for chain consumers, and
+		 * charge each direct terminal's prefix only once. The helper
+		 * retirement barrier above also protects this path. */
+		if(jitlinkfast && cflag == 1 &&
+		   (result <= 1 || result == JitDirectTransferred)){
+			for(k = 0; k < nlinks; k++){
+				linked = jitmulti ? R.jitlinktrace[k] : R.jitlinkindex;
+				next = &j->entry[linked-1];
+				pc = m->prog+linked-1;
+				exit->links[k].pc = pc;
+				exit->links[k].n = next->n;
+				total += next->n;
+				if(next->features & (JitCall|JitReturn))
+					debited += next->n-1;
+			}
+			exit->nlinks = nlinks;
+			exit->linked = done;
+			exit->linkpc = exit->links[0].pc;
+			exit->transferred = 1;
+			exit->pc = result == JitDirectTransferred ? R.PC :
+				next->kind == JitBranch && result ? next->target : pc+next->n;
+			R.PC = exit->pc;
+			R.IC -= total-1-debited;
+			return total;
+		}
 		if(cflag > 1)
 			jitreport(m, j, b, index, done, 0, 0, oldex, transfer);
 		for(k = 0; k < nlinks; k++){
