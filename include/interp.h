@@ -439,7 +439,7 @@ extern	void		cmovw(void*, void*);
 extern	Channel*	cnewc(Type*, void (*)(void), int);
 extern	int		compile(Module*, int, Modlink*);
 /* AMD64 terminal helper result, distinct from branch and guard results. */
-enum { JitTransferred = 3, JitDirectTransferred = 4 };
+enum { JitTransferred = 3, JitDirectTransferred = 4, JitLinkDeferred = 5 };
 enum { HostJitBlockMax = 16 };
 #ifdef HOSTED_HYBRID_JIT
 typedef struct HostJitExit HostJitExit;
@@ -481,6 +481,7 @@ extern uvlong hostjitlinks(void);
 extern uvlong hostjitretlinks(void);
 extern uvlong hostjitmultiruns(void);
 extern int hostjitmultimax(void);
+extern uvlong hostjittransferlinks(void);
 extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
 extern uintptr __attribute__((ms_abi)) hostjitframe(WORD*, void**);
 extern uintptr __attribute__((ms_abi)) hostjitmframe(Modlink**, void**, WORD*, WORD);

@@ -113,10 +113,20 @@
   INFERNO_WIN_JIT_MULTILINK=1 optionally permits longer native sequences
   with LINK enabled. Limit every jump by remaining instruction budget and
   remaining outer block cap; record the ordered successor indices including
-  repeated entries. Only complete nontrapping leaf suffixes may follow
+  repeated entries. By default only complete nontrapping leaf suffixes may follow
   the first entry. Never inspect a trace after a helper transfer.
   Preserve opcode/block profile equality, final PC and quantum, and test
   guard-page retirement with multi-linking enabled.
+  INFERNO_WIN_JIT_TRANSFERLINK=1 optionally admits direct CALL and simple
+  RET successors with clean nontrapping prefixes. Require MULTILINK,
+  LINK and DIRECT; RET targets additionally require RETLINK. Only direct
+  CALL source slots are eligible. Before entering any RET suffix, defer
+  cleanup/root/module/extended frames to ordinary dispatch without running
+  any prefix. The linked RET slow path must never enter a C helper.
+  Preserve exact suffix-specific jitprefix for every transfer. On a
+  linked guard failure count only its completed prefix, and exclude zero
+  length attempts from the profile and chain cap. Use R.PC for a final
+  successful transfer, and subtract only quantum not already debited.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

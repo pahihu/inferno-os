@@ -1890,6 +1890,7 @@ jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 	fprint(2, "AMD64 JIT LINK successors %llud\n", hostjitlinks());
 	fprint(2, "AMD64 JIT RETLINK successors %llud\n", hostjitretlinks());
 	fprint(2, "AMD64 JIT MULTILINK runs %llud max %d\n", hostjitmultiruns(), hostjitmultimax());
+	fprint(2, "AMD64 JIT TRANSFERLINK successors %llud\n", hostjittransferlinks());
 	fprint(2, "AMD64 JIT PROFILE end\n");
 }
 #endif

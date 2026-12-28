@@ -15,7 +15,7 @@ static usize pagesize, metasize;
 static void *meta;
 static Inst destination;
 static Frame *newframe;
-static int localret, reclaimbudget = 1, mcallhandoff;
+static int localret, reclaimbudget = 1, reclaimend = 2, mcallhandoff;
 static Inst *reclaimpc = &destination;
 static int profiled, profilecalls, profileframes, profilerets, profilesnapshot;
 static uintptr frame[16], callerframe[16];
@@ -134,7 +134,7 @@ hostjitret(void)
 		R.FP = f->fp;
 		return JitTransferred;
 	}
-	require(R.IC == reclaimbudget && R.PC == p+2, "prefix debit and precise RET PC");
+	require(R.IC == reclaimbudget && R.PC == p+reclaimend, "prefix debit and precise RET PC");
 	hostjitretreport();
 	hostjitfree(m);
 	require(mprotect(p, pagesize, PROT_NONE) == 0, "revoke Dis text");
@@ -698,6 +698,104 @@ multilinkdispatch(void)
 	puts("HOSTED64-AMD64-JIT-MULTILINK-DISPATCH PASS");
 }
 
+/* A native branch, fused CALL, fused RET and caller continuation
+ * must form one sequence, with exact prefix debit and trace accounting. */
+static void
+transferlinkdispatch(void)
+{
+	Module m;
+	Inst p[8];
+	HostJitExit result;
+	Frame *f = (Frame*)frame, *cf = (Frame*)callerframe;
+	Type managed;
+	memset(&m, 0, sizeof m);
+	memset(p, 0, sizeof p);
+	memset(f, 0, sizeof *f);
+	memset(cf, 0, sizeof *cf);
+	memset(&managed, 0, sizeof managed);
+	m.prog = p; m.nprog = nelem(p); m.name = "TransferLinkDispatch";
+	active.link.m = &m; active.link.prog = p;
+	R.M = &active.link; R.MP = H;
+	f->t = cf->t = &type; type.size = sizeof frame;
+	p[0].op = IJMP; p[0].add = SRC(AXXX)|DST(AIMM)|AXNON; p[0].d.ins = p+2;
+	p[2].op = IMOVW; p[2].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[2].s.imm = 11; p[2].d.ind = 72;
+	p[3].op = ICALL; p[3].add = SRC(AFP)|DST(AIMM)|AXNON;
+	p[3].s.ind = 64; p[3].d.ins = p+6;
+	p[4] = p[2]; p[4].s.imm = 33;
+	p[6] = p[2]; p[6].s.imm = 22;
+	p[7].op = IRET; p[7].add = SRC(AXXX)|DST(AXXX)|AXNON;
+	jittransferlink = 1;
+	require(hostjitcompile(&m), "compile linked direct transfer suffixes");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 6;
+	frame[8] = (uintptr)cf; frame[9] = callerframe[9] = 0;
+	require(hostjitrun(&m, 0, 6, &result) == 6 && result.nlinks == 3 &&
+		result.links[0].pc == p+2 && result.links[0].n == 2 &&
+		result.links[1].pc == p+6 && result.links[1].n == 2 &&
+		result.links[2].pc == p+4 && result.links[2].n == 1 &&
+		R.PC == p+5 && R.IC == 1 && R.FP == (uchar*)f &&
+		R.SP == (uchar*)cf && frame[9] == 33 && callerframe[9] == 22,
+		"branch CALL RET caller sequence and exact cumulative debit");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 5;
+	frame[9] = callerframe[9] = 0;
+	require(hostjitrun(&m, 0, 5, &result) == 5 && result.nlinks == 2 &&
+		R.PC == p+4 && R.IC == 1 && R.FP == (uchar*)f &&
+		frame[9] == 11 && callerframe[9] == 22,
+		"final linked transfer owns PC when quantum exhausted");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 6;
+	frame[8] = (uintptr)H; frame[9] = 0;
+	require(hostjitrun(&m, 0, 6, &result) == 2 && result.nlinks == 1 &&
+		result.links[0].n == 1 && result.guardfailed &&
+		R.PC == p+3 && R.IC == 5 && R.FP == (uchar*)f && frame[9] == 11,
+		"linked CALL guard counts prefix once");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 6;
+	managed.size = sizeof frame; managed.np = 1; cf->t = &managed;
+	frame[8] = (uintptr)cf; callerframe[9] = 0;
+	require(hostjitrun(&m, 0, 6, &result) == 3 && result.nlinks == 1 &&
+		!result.guardfailed && R.PC == p+6 && R.IC == 4 &&
+		R.FP == (uchar*)cf && callerframe[9] == 0,
+		"managed RET deferred before executing its prefix");
+	/* The immutable dynamic return table must set the new prefix too,
+	 * including for successive RETs entered at a fused suffix. */
+	cf->t = &type; cf->fp = (uchar*)f; cf->lr = p+4;
+	f->fp = (uchar*)cf; f->lr = p+6;
+	R.FP = (uchar*)f; R.PC = p+6; R.IC = 5;
+	require(hostjitrun(&m, 6, 5, &result) == 5 && result.nlinks == 2 &&
+		result.links[0].pc == p+6 && result.links[0].n == 2 &&
+		R.PC == p+5 && R.IC == 1 && R.FP == (uchar*)f,
+		"dynamic RET-to-RET suffix resets prefix and restores caller");
+	/* Root RET must defer before the prefix and not call a helper.
+	 * The source RET remains fully accounted even with no completed link. */
+	f->fp = (uchar*)cf; f->lr = p+6; cf->fp = nil;
+	R.FP = (uchar*)f; R.PC = p+6; R.IC = 5;
+	callerframe[9] = 0;
+	require(hostjitrun(&m, 6, 5, &result) == 2 && !result.nlinks &&
+		!result.linked && !result.guardfailed && R.PC == p+6 &&
+		R.IC == 4 && R.FP == (uchar*)cf && callerframe[9] == 0,
+		"dynamic root RET deferred with no completed successor");
+	cf->fp = (uchar*)f;
+	cf->mr = &caller;
+	R.FP = (uchar*)f; R.PC = p+6; R.IC = 5;
+	require(hostjitrun(&m, 6, 5, &result) == 2 && !result.nlinks &&
+		R.PC == p+6 && R.IC == 4 && callerframe[9] == 0,
+		"dynamic module-return successor deferred");
+	cf->mr = nil;
+	cf->t = &type;
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	/* A branch into an independent CALL suffix may fail on its first
+	 * instruction. The source branch is the only completed block. */
+	p[0].d.ins = p+3;
+	require(hostjitcompile(&m), "compile zero-prefix CALL guard");
+	R.FP = (uchar*)f; R.PC = p; R.IC = 6;
+	frame[8] = (uintptr)H; frame[9] = 0;
+	require(hostjitrun(&m, 0, 6, &result) == 1 && !result.nlinks &&
+		!result.linked && result.guardfailed && R.PC == p+3 &&
+		R.IC == 6 && R.FP == (uchar*)f && frame[9] == 0,
+		"zero-prefix CALL guard never counts attempted successor");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	puts("HOSTED64-AMD64-JIT-TRANSFERLINK-DISPATCH PASS");
+}
+
 static void
 chainretire(void)
 {
@@ -728,7 +826,7 @@ chainretire(void)
 	p = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	require(m != MAP_FAILED && p != MAP_FAILED, "departing module pages");
 	m->prog = p;
-	m->nprog = 2;
+	m->nprog = 4;
 	m->name = "ChainRetire";
 	m->ref = 1;
 	active.link.m = m;
@@ -737,21 +835,25 @@ chainretire(void)
 	f->t = &type;
 	f->fp = (uchar*)callerframe;
 	f->mr = &caller;
-	p[0] = cp[0];
-	p[1].op = IRET;
-	p[1].add = SRC(AXXX)|DST(AXXX)|AXNON;
+	/* A linked branch must defer the retiring RET suffix before
+	 * executing its prefix. The next C dispatch may reclaim it. */
+	p[0].op = IJMP; p[0].add = SRC(AXXX)|DST(AIMM)|AXNON;
+	p[0].d.ins = p+2;
+	p[2] = cp[0];
+	p[3].op = IRET;
+	p[3].add = SRC(AXXX)|DST(AXXX)|AXNON;
 	R.M = &active.link;
 	R.FP = (uchar*)frame;
 	R.PC = p;
-	R.IC = 3;
-	reclaimbudget = 2;
+	R.IC = 4;
+	reclaimbudget = 2; reclaimend = 4;
 	reclaimpc = cp;
 	profiled = profilesnapshot = 0;
 	require(hostjitcompile(m), "compile retiring module");
-	require(hostjitchain(m, 0, &result, chainprofile) == 2 &&
+	require(hostjitchain(m, 0, &result, chainprofile) == 3 &&
 		R.IC == 1 && R.M == &caller && R.PC == cp+1 &&
 		callerframe[8] == 88 && result.op == IMOVW &&
-		profiled == 3 && profilesnapshot == 1,
+		profiled == 4 && profilesnapshot == 1,
 		"chain resumes live caller after source text and metadata revoked");
 	munmap(p, pagesize);
 	munmap(m, pagesize);
@@ -781,12 +883,14 @@ main(void)
 	require(setenv("INFERNO_WIN_JIT_LINK", "0", 1) == 0, "baseline before link tests");
 	require(setenv("INFERNO_WIN_JIT_RETLINK", "0", 1) == 0, "baseline before RET links");
 	require(setenv("INFERNO_WIN_JIT_MULTILINK", "0", 1) == 0, "baseline before multiple links");
+	require(setenv("INFERNO_WIN_JIT_TRANSFERLINK", "0", 1) == 0, "baseline before transfer links");
 	require(hostjitinit(), "initialize JIT");
 	calldispatch();
 	chaindispatch();
 	linkdispatch();
 	retlinkdispatch();
 	multilinkdispatch();
+	transferlinkdispatch();
 	m = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	p = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	require(m != MAP_FAILED && p != MAP_FAILED, "source pages");

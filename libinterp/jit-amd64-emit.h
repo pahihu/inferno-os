@@ -682,6 +682,14 @@ jitdirectret(Inst *i, JitEmit *e, int link)
 		jimm(e, end-slow[k]-4, 4);
 	}
 	e->n = end;
+	/* A linked RET must never call C on the shared native return
+	 * address. The linked entry prechecks cleanup before its prefix;
+	 * this additional guard is the final lifetime barrier. */
+	if(link == 2){
+		jb(e, 0x41); jb(e, 0x83); jb(e, 0xb9);
+		jimm(e, offsetof(REG, jitlinkcount), 4); jb(e, 0);
+		jitguard(e, 4);
+	}
 	jitdebitprefix(e);
 	jb(e, 0x41); jb(e, 0xff); jb(e, 0xe3); /* bind shared RET below */
 	e->kind = JitSingle;
@@ -850,10 +858,10 @@ jitemitdirect(Inst *i, JitEmit *e)
 }
 
 static int
-jitemitretlink(Inst *i, JitEmit *e)
+jitemitretlink(Inst *i, JitEmit *e, int transfers)
 {
 	memset(e, 0, sizeof *e);
-	return jitdirectret(i, e, 1) ? jitcheckpoint(i, e) : 0;
+	return jitdirectret(i, e, transfers ? 2 : 1) ? jitcheckpoint(i, e) : 0;
 }
 
 /* A native prefix can freely clobber R8. Replace the final indirect

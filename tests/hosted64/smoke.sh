@@ -135,7 +135,7 @@ if [ -n "$jitarch" ]; then
         # The cache backend is experimental; test it explicitly, and also
         # verify that the default reference path retains its old behavior.
         export INFERNO_WIN_JIT_CACHE=1 INFERNO_WIN_JIT_MOVP=2 INFERNO_WIN_JIT_MFRAME=2
-        export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0 INFERNO_WIN_JIT_MULTILINK=0
+        export INFERNO_WIN_JIT_CHAIN=0 INFERNO_WIN_JIT_DIRECT=0 INFERNO_WIN_JIT_LINK=0 INFERNO_WIN_JIT_RETLINK=0 INFERNO_WIN_JIT_MULTILINK=0 INFERNO_WIN_JIT_TRANSFERLINK=0
         ref=$(INFERNO_WIN_JIT_CACHE=0 "$emu" -r "$ROOT" -c2 -d /tmp/hosted64-jit-probe.dis </dev/null)
         printf '%s\n' "$ref" | grep -Fx 'HOSTED64-ARM64-JIT PASS'
         if printf '%s\n' "$ref" | grep -q 'native register reuse executed'; then
@@ -560,6 +560,43 @@ if [ -n "$jitarch" ]; then
         retired=$(printf '%s\n' "$out" | grep -Fxc 'AMD64 JIT: JitRetTarget native ret last module reference')
         test "$retired" -gt 1
         printf '%s\n' 'HOSTED64-AMD64-JIT-MULTILINK-RETIRE PASS'
+        # Direct CALL/RET successors: compare the full opcode and block
+        # profiles with leaf-only multi-linking at each mode and cache setting.
+        "$bin/limbo" -I "$ROOT/module" -o "$ROOT/tmp/hosted64-jit-transferlink-probe.dis" tests/hosted64/jit-transferlink-probe.b
+        out=$("$emu" -r "$ROOT" -c0 -d /tmp/hosted64-jit-transferlink-probe.dis </dev/null)
+        test "$out" = "HOSTED64-JIT-TRANSFERLINK PASS"
+        for mode in 1 2 3; do
+            for cache in 0 1; do
+                for chain in 0 1; do
+                    for transfers in 0 1; do
+                        out=$(INFERNO_WIN_JIT_TRANSFERLINK=$transfers INFERNO_WIN_JIT_CHAIN=$chain INFERNO_WIN_JIT_FRAME=$mode INFERNO_WIN_JIT_CALL=$mode INFERNO_WIN_JIT_RET=$mode INFERNO_WIN_JIT_CACHE=$cache "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-transferlink-probe.dis </dev/null 2>&1)
+                        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-TRANSFERLINK PASS'
+                        counts=$(printf '%s\n' "$out" | awk '/^AMD64 JIT PROFILE [a-z]/ && NF==6 || /^AMD64 JIT BLOCKS / {print}' | sort)
+                        if [ "$transfers" = 0 ]; then
+                            reference=$counts
+                            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT TRANSFERLINK successors 0'
+                        else
+                            test "$counts" = "$reference"
+                            printf '%s\n' "$out" | grep -E '^AMD64 JIT TRANSFERLINK successors [1-9][0-9]*$'
+                            printf '%s\n' 'HOSTED64-AMD64-JIT-TRANSFERLINK-PROFILE-EQUIVALENCE PASS'
+                        fi
+                    done
+                done
+            done
+        done
+        for switch in LINK MULTILINK DIRECT; do
+            out=$(env "INFERNO_WIN_JIT_$switch=0" INFERNO_WIN_JIT_TRANSFERLINK=1 INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_RET=2 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-transferlink-probe.dis </dev/null 2>&1)
+            printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-TRANSFERLINK PASS'
+            printf '%s\n' "$out" | grep -Fx 'AMD64 JIT TRANSFERLINK successors 0'
+        done
+        export INFERNO_WIN_JIT_TRANSFERLINK=1
+        out=$(INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_RET=2 INFERNO_WIN_JIT_MCALL=2 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-ret-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-RET PASS'
+        retired=$(printf '%s\n' "$out" | grep -Fxc 'AMD64 JIT: JitRetTarget native ret last module reference')
+        test "$retired" -gt 1
+        printf '%s\n' 'HOSTED64-AMD64-JIT-TRANSFERLINK-RETIRE PASS'
+        out=$(INFERNO_WIN_JIT_CALL=2 INFERNO_WIN_JIT_FRAME=2 INFERNO_WIN_JIT_RET=2 "$emu" -r "$ROOT" -c3 -d /tmp/hosted64-jit-call-probe.dis </dev/null 2>&1)
+        printf '%s\n' "$out" | grep -Fx 'HOSTED64-JIT-CALL PASS'
         # Qualify the application and loader tests with chaining and all helpers enabled.
         export INFERNO_WIN_JIT_MCALL=${INFERNO_WIN_JIT_MCALL:-2}
         export INFERNO_WIN_JIT_RET=${INFERNO_WIN_JIT_RET:-2}

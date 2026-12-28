@@ -337,13 +337,25 @@ for the raw measurements and tested revision.
   `INFERNO_WIN_JIT_MULTILINK=1` (requires LINK=1, default off). Up to
   15 consecutive native successor jumps share one native invocation,
   limited also by the remaining quantum and the outer 16-block chain cap.
-  A direct CALL or simple local RET may start the sequence, but subsequent
-  entries must be complete nontrapping leaf suffixes. Every successful
+  A direct CALL or simple local RET may start the sequence; by default
+  subsequent entries must be complete nontrapping leaf suffixes. Every successful
   jump records its entry for exact per-block profiling and final PC
   reconstruction; helpers and potentially retiring successors remain
   dispatcher boundaries. The `-c3` MULTILINK row reports runs with two
   or more jumps and the maximum number of jumps in such a run.
-  The `-c3` LINK row counts executed native jumps; both original block
+  Opt-in `INFERNO_WIN_JIT_TRANSFERLINK=1` (requires LINK, MULTILINK and
+  DIRECT) allows direct CALL and simple RET as intermediate successors.
+  CALL must have a direct frame/module slot and any fused prefix must be
+  nontrapping. RET successors additionally require RETLINK=1; their
+  linked-only entry checks the ordinary frame, nil module reference,
+  non-root caller and empty pointer map before any prefix executes.
+  Cleanup/extended/module/root returns defer to the ordinary dispatcher.
+  No linked path may tail-call a runtime helper. A failed linked CALL
+  counts only its completed prefix. Each successful direct transfer
+  debits its own exact prefix; the dispatcher accounts the remainder.
+  The TRANSFERLINK profiling row counts completed linked CALL/RET
+  successors, excluding deferred entries and partial prefixes.
+  The `-c3` LINK row counts completed native successor blocks; both original block
   profiles and exact final Dis PC/quantum are preserved.
   Array slicing and other complex operations remain interpreted.
   Code pages transition from RW to RX using VirtualAlloc
@@ -389,6 +401,9 @@ for the raw measurements and tested revision.
   on, all helpers default to mode 3, chaining off). Compare one native
   jump with bounded multi-linking using `tests/hosted64/benchmark-multilink.sh 5 5`
   (LINK, DIRECT and RETLINK on, helpers mode 3, chaining off).
+  Compare leaf-only and intermediate direct transfer linking with
+  `tests/hosted64/benchmark-transferlink.sh 5 5`
+  (MULTILINK, LINK, DIRECT and RETLINK on, helpers mode 3, chaining off).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;
