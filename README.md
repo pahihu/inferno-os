@@ -306,7 +306,7 @@ for the raw measurements and tested revision.
   The chain stops on exhausted quantum, guard fallback, an unavailable
   native entry or a compiled domain. It reacquires the live module and
   PC after every helper, including a RET that reclaimed its source.
-  No native-to-native jumps or new generated stack frames are used.
+  The C chain does not itself generate native-to-native jumps or host stack frames.
   Direct local transfers are separately opt-in via `INFERNO_WIN_JIT_DIRECT=1`
   (default off), and respect the existing CALL and RET modes. CALL links
   the new frame and updates FP/PC without entering C. RET restores FP/SP/PC
@@ -314,8 +314,18 @@ for the raw measurements and tested revision.
   map. Extended frames, managed references and module returns take the
   same shared RET helper, without replay or double debit. With `-c2` or
   `-c3`, distinct direct CALL/RET execution evidence distinguishes the
-  fast path from the cleanup helper. This does not yet link generated
-  blocks directly; it works with or without the C dispatcher chain.
+  fast path from the cleanup helper. The direct transfer flag alone does not link generated
+  blocks; it works with or without the C dispatcher chain.
+  Static native successor linking is independently opt-in via
+  `INFERNO_WIN_JIT_LINK=1` (default off). Branches, ordinary fallthroughs
+  and direct local CALL can jump to a complete, nontrapping same-module
+  successor. The link checks its quantum and live frame/module bounds;
+  cache suffix stubs remain independent. One native jump per dispatch is
+  allowed. Guarded, FP-trapping and helper-ending successors stay in the
+  existing dispatcher, as do dynamic RET targets. Rel32 links are resolved
+  before RX publication and cannot outlive or cross their module.
+  The `-c3` LINK row counts executed native jumps; both original block
+  profiles and exact final Dis PC/quantum are preserved.
   Array slicing and other complex operations remain interpreted.
   Code pages transition from RW to RX using VirtualAlloc
   and VirtualProtect, separate from ordinary heap data. Native Windows
@@ -353,7 +363,9 @@ for the raw measurements and tested revision.
   `tests/hosted64/benchmark-chain.sh 5 5` (all helpers default to mode 3).
   Compare the direct local transfers with the shared helpers using
   `tests/hosted64/benchmark-direct.sh 5 5` (all helpers default to mode 3,
-  chaining defaults to off).
+  chaining defaults to off). Compare static native linking off/on with
+  `tests/hosted64/benchmark-link.sh 5 5` (all helpers default to mode 3,
+  direct transfers on and chaining off).
   Do not execute Dis objects produced by the unqualified
   in-Dis compiler on hosted64.
 * The original FreeType builtin is not enabled by this hosted configuration;

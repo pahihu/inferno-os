@@ -1887,6 +1887,7 @@ jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
 	fprint(2, "AMD64 JIT CHAIN runs %llud links %llud frame %llud mframe %llud call %llud mcall %llud ret %llud\n",
 		chain->runs, chain->links, chain->frame, chain->mframe,
 		chain->call, chain->mcall, chain->ret);
+	fprint(2, "AMD64 JIT LINK successors %llud\n", hostjitlinks());
 	fprint(2, "AMD64 JIT PROFILE end\n");
 }
 #endif
@@ -1963,11 +1964,21 @@ xec(Prog *p)
 		if(R.M->m->jit != nil &&
 		   (native = hostjitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nativeexit)) > 0){
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-			if(cflag == 3)
-				jitprofile((Inst*)startpc, nativeexit.snapshot ? nativeexit.ops : nil, native, 1, 0);
+			if(cflag == 3){
+				if(nativeexit.linked){
+					jitprofile((Inst*)startpc, nil, nativeexit.linked, 1, 0);
+					jitprofile(nativeexit.linkpc, nil, native-nativeexit.linked, 1, 0);
+				}else
+					jitprofile((Inst*)startpc, nativeexit.snapshot ? nativeexit.ops : nil, native, 1, 0);
+			}
 #endif
 			/* For RET the addresses are diagnostic values only: the
 			 * source module may have been destroyed by the transfer. */
+			#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			if(nativeexit.linked)
+				prevpc = nativeexit.linkpc+native-nativeexit.linked-1;
+			else
+#endif
 			prevpc = (Inst*)(startpc+(native-1)*sizeof(Inst));
 			prevbase = (Inst*)startbase;
 			prevop = nativeexit.snapshot ? nativeexit.ops[native-1] : prevpc->op;

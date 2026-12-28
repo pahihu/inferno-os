@@ -356,6 +356,155 @@ chaindispatch(void)
 	puts("HOSTED64-AMD64-JIT-CHAIN-DISPATCH PASS");
 }
 
+/* Native links are actual jumps between separately entered blocks.
+ * A successor must fit the remaining quantum and live frame bounds. */
+static void
+linkdispatch(void)
+{
+	Module m;
+	Inst p[7];
+	HostJitExit result;
+	HostJitChainExit chain;
+	Frame callee, *f = (Frame*)frame;
+	Type small;
+	struct { Heap h; uintptr values[8]; } md;
+	int k;
+
+	memset(&m, 0, sizeof m);
+	memset(p, 0, sizeof p);
+	memset(&callee, 0, sizeof callee);
+	memset(&small, 0, sizeof small);
+	m.prog = p; m.nprog = nelem(p); m.name = "LinkDispatch";
+	active.link.m = &m; active.link.prog = p;
+	R.M = &active.link; R.MP = H;
+	f->t = &type; type.size = sizeof frame;
+	R.FP = (uchar*)frame;
+	p[0].op = IBLTW;
+	p[0].add = SRC(AFP)|DST(AIMM)|AXIMM;
+	p[0].s.ind = 64; p[0].reg = 2; p[0].d.ins = p+2;
+	p[1].op = IJMP;
+	p[1].add = SRC(AXXX)|DST(AIMM)|AXNON;
+	p[1].d.ins = p+5;
+	p[2].op = IMOVW;
+	p[2].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[2].s.imm = 19; p[2].d.ind = 72;
+	p[3] = p[1]; p[3].d.ins = p+5;
+	p[5] = p[2]; p[5].s.imm = 31;
+	jitlink = 1;
+	require(hostjitcompile(&m), "compile native successor links");
+	R.PC = p; R.IC = 3; frame[8] = 1; frame[9] = 99;
+	require(hostjitrun(&m, 0, 3, &result) == 3 && result.linked == 1 &&
+		result.linkpc == p+2 && result.transferred && result.pc == p+5 &&
+		R.PC == p+5 && R.IC == 1 && frame[9] == 19,
+		"native branch link and exact debit");
+	R.PC = p; R.IC = 2; frame[8] = 3; frame[9] = 99;
+	require(hostjitrun(&m, 0, 2, &result) == 2 && result.linked == 1 &&
+		result.linkpc == p+1 && R.PC == p+5 && R.IC == 1 && frame[9] == 99,
+		"conditional fallthrough links to its own successor");
+	R.PC = p; R.IC = 2; frame[8] = 1; frame[9] = 99;
+	require(hostjitrun(&m, 0, 2, &result) == 1 && !result.linked &&
+		result.pc == p+2 && R.IC == 2 && frame[9] == 99,
+		"insufficient quantum does not link");
+	R.PC = p; R.IC = 3; type.size = 72;
+	require(hostjitrun(&m, 0, 3, &result) == 1 && !result.linked &&
+		frame[9] == 99, "target frame bounds stop link");
+	type.size = sizeof frame;
+	R.PC = p; R.IC = 4;
+	k = profiled;
+	require(hostjitchain(&m, 0, &chain, chainprofile) == 3 &&
+		R.IC == 1 && R.PC == p+6 && frame[9] == 31 &&
+		chain.pc == (uintptr)(p+5) && profiled == k+4,
+		"linked chain accounts each block and last PC");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+
+	/* Static direct CALL enters a new frame. Never reuse caller bounds. */
+	memset(p, 0, sizeof p);
+	p[0].op = ICALL; p[0].add = SRC(AFP)|DST(AIMM)|AXNON;
+	p[0].s.ind = 64; p[0].d.ins = p+2;
+	p[2].op = IMOVW; p[2].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[2].s.imm = 31; p[2].d.ind = 32;
+	jitdirect = 1;
+	require(hostjitcompile(&m), "compile direct CALL link");
+	R.FP = (uchar*)frame; R.PC = p; R.IC = 2;
+	frame[8] = (uintptr)&callee; small.size = sizeof callee;
+	callee.t = &small;
+	require(hostjitrun(&m, 0, 2, &result) == 1 && !result.linked &&
+		R.FP == (uchar*)&callee && R.PC == p+2 && R.IC == 2,
+		"CALL transfers but short callee bounds prevent link");
+	/* Use a full-sized aligned frame for the actual successor. */
+	R.FP = (uchar*)frame; R.PC = p; R.IC = 2;
+	memset(callerframe, 0, sizeof callerframe);
+	((Frame*)callerframe)->t = &type; frame[8] = (uintptr)callerframe;
+	require(hostjitrun(&m, 0, 2, &result) == 2 && result.linked == 1 &&
+		R.FP == (uchar*)callerframe && R.PC == p+3 &&
+		R.IC == 1 && callerframe[4] == 31 &&
+		((Frame*)callerframe)->lr == p+1, "CALL jumps into new frame");
+	R.FP = (uchar*)frame; R.PC = p; R.IC = 2;
+	frame[8] = (uintptr)H;
+	require(hostjitrun(&m, 0, 2, &result) == 0 && !result.linked &&
+		R.IC == 2 && R.FP == (uchar*)frame, "CALL guard never links");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	/* A branch into a cached suffix must reload the live operand,
+	 * not inherit the source branch result or replay the earlier store. */
+	memset(p, 0, sizeof p);
+	p[0].op = IJMP; p[0].add = SRC(AXXX)|DST(AIMM)|AXNON; p[0].d.ins = p+2;
+	p[1].op = IMOVW; p[1].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[1].s.imm = 99; p[1].d.ind = 72;
+	p[2].op = IADDW; p[2].add = SRC(AIMM)|DST(AFP)|AXNON;
+	p[2].s.imm = 1; p[2].d.ind = 72;
+	require(hostjitcompile(&m), "compile cached suffix target");
+	R.PC = p; R.IC = 2; R.FP = (uchar*)frame; frame[9] = 5;
+	require(hostjitrun(&m, 0, 2, &result) == 2 && result.linked == 1 &&
+		R.PC == p+3 && frame[9] == 6, "linked cached suffix reload");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+
+	/* A guarded successor is never entered by a native link. */
+	p[2].op = IDIVW; p[2].s.imm = 0;
+	require(hostjitcompile(&m), "compile guarded successor");
+	R.PC = p; R.IC = 2; frame[9] = 5;
+	require(hostjitrun(&m, 0, 2, &result) == 1 && !result.linked &&
+		result.pc == p+2 && frame[9] == 5 && R.IC == 2,
+		"guarded successor stays in dispatcher");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+
+	/* Module-data targets demand a bound established by the source. */
+	memset(&md, 0, sizeof md);
+	md.h.t = &small; small.size = sizeof md.values;
+	R.MP = (uchar*)md.values;
+	p[2].op = IMOVW; p[2].add = SRC(AIMM)|DST(AMP)|AXNON;
+	p[2].s.imm = 31; p[2].d.ind = 16;
+	require(hostjitcompile(&m), "compile module data target");
+	R.PC = p; R.IC = 2;
+	require(hostjitrun(&m, 0, 2, &result) == 1 && !result.linked &&
+		md.values[2] == 0, "module target without source bound stays in C");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	p[0].op = IBLTW; p[0].add = SRC(AMP)|DST(AIMM)|AXIMM;
+	p[0].s.ind = 0; p[0].reg = 2;
+	require(hostjitcompile(&m), "compile validated module edge");
+	R.PC = p; R.IC = 2; md.values[0] = 1; small.size = 8;
+	require(hostjitrun(&m, 0, 2, &result) == 1 && !result.linked &&
+		md.values[2] == 0, "insufficient module target bound stops jump");
+	R.PC = p; R.IC = 2; small.size = sizeof md.values;
+	require(hostjitrun(&m, 0, 2, &result) == 2 && result.linked == 1 &&
+		md.values[2] == 31, "validated module access links");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	R.MP = H;
+	/* The same native branch loop must respect both the single-link
+	 * cap and the original chain cap, including an odd remaining cap. */
+	memset(p, 0, sizeof p);
+	p[0].op = IJMP; p[0].add = SRC(AXXX)|DST(AIMM)|AXNON; p[0].d.ins = p;
+	require(hostjitcompile(&m), "compile linked loop");
+	R.FP = (uchar*)frame; R.PC = p; R.IC = 20;
+	require(hostjitrun(&m, 0, 20, &result) == 2 && result.linked == 1 &&
+		R.IC == 19 && R.PC == p, "one native link per dispatch");
+	R.IC = HostJitChainMax+3;
+	require(hostjitchain(&m, 0, &chain, nil) == HostJitChainMax &&
+		R.IC == 4 && R.PC == p, "native links count toward chain cap");
+	hostjitfree(&m); munmap(meta, metasize); meta = nil;
+	/* Keep linking enabled for the following guard-page retirement tests. */
+	puts("HOSTED64-AMD64-JIT-NATIVE-LINK-DISPATCH PASS");
+}
+
 static void
 chainretire(void)
 {
@@ -436,9 +585,11 @@ main(void)
 	require(setenv("INFERNO_WIN_JIT_FRAME", "2", 1) == 0, "enable FRAME");
 	require(setenv("INFERNO_WIN_JIT_MCALL", "2", 1) == 0, "enable MCALL");
 	require(setenv("INFERNO_WIN_JIT_CHAIN", "1", 1) == 0, "enable chain");
+	require(setenv("INFERNO_WIN_JIT_LINK", "0", 1) == 0, "baseline before link tests");
 	require(hostjitinit(), "initialize JIT");
 	calldispatch();
 	chaindispatch();
+	linkdispatch();
 	m = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	p = mmap(nil, pagesize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 	require(m != MAP_FAILED && p != MAP_FAILED, "source pages");

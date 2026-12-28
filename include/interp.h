@@ -248,6 +248,8 @@ struct REG
 	WORD		dt;		/* Destination temporary */
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	int		jitprefix;	/* transferring entry's prefix count; live only until terminal */
+	int		jitlinkremaining, jitlinkindex; /* bounded native successor scratch */
+	WORD		jitlinkmp; /* validated module data bound */
 #endif
 };
 
@@ -442,6 +444,10 @@ struct HostJitExit {
 	int transferred; /* terminal owns PC and scheduler state */
 	int snapshot;   /* RET may have reclaimed the source module */
 	int guardfailed; /* return only the completed prefix */
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	int linked;     /* first block length if a second native block ran */
+	Inst *linkpc;   /* start of second block, in the same live module */
+#endif
 	uchar ops[HostJitBlockMax]; /* source opcode snapshot for RET */
 };
 extern int hostjitinit(void);
@@ -466,6 +472,7 @@ typedef void (*HostJitProfile)(Inst*, uchar*, int, int, int);
 extern int hostjitchainmode;
 extern int hostjitchain(Module*, int, HostJitChainExit*, HostJitProfile);
 extern const HostJitChainStats *hostjitchainstats(void);
+extern uvlong hostjitlinks(void);
 extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
 extern uintptr __attribute__((ms_abi)) hostjitframe(WORD*, void**);
 extern uintptr __attribute__((ms_abi)) hostjitmframe(Modlink**, void**, WORD*, WORD);

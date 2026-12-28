@@ -81,8 +81,8 @@
   Test short quanta, independent suffixes, guard fallback, local recursion,
   exception unwinding and combined use with FRAME and RET.
   Combined native dispatch is independently opt-in via INFERNO_WIN_JIT_CHAIN=1.
-  Chain at most HostJitChainMax entries in C under the VM lock; never jump
-  from generated code into another entry. Charge each completed block once,
+  Chain at most HostJitChainMax entries under the VM lock; count each
+  linked native successor toward that cap. Charge each completed block once,
   leave xec's final decrement, and stop at quantum, guard or unsupported
   entry. Reacquire the live R.M and validate R.PC after each block: never
   retain source module/entry pointers across RET or helper handoff.
@@ -96,6 +96,13 @@
   Distinguish direct-transfer exits from helper exits so only the latter
   may have revoked source metadata. Keep precise PC, suffix, quantum,
   guard, profile, cleanup and guard-page retirement tests passing.
+  Static successor linking is opt-in via INFERNO_WIN_JIT_LINK=1. Resolve
+  same-module rel32 links before RX publication; never link across a helper,
+  module change or dynamic RET target. Restrict successors to complete
+  nontrapping leaf suffixes with no guard/helper, validate remaining quantum
+  and live frame/module bounds, reload cached suffix values normally and
+  allow at most one jump per C dispatch. Account both original blocks and
+  the final PC separately, never inspect link scratch after helper retirement.
   Reserve separate pages using VirtualAlloc, publish RW to RX and flush the
   instruction cache. Use SSE2 with the current
   MXCSR and preserve it across Dis scheduling. Direct SSE2 blocks must

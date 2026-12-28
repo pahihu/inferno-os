@@ -44,6 +44,8 @@ struct JitEntry {
 	int kind, features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	int ownfeatures;
+	uint linkoff; /* rel32 fixup offset plus one */
+	int linkclean; /* no helper, guard or trapping FP in suffix */
 	uint shortoff, shortfp, shortmp; /* compact singleton, offset plus one */
 	int shortfeatures;
 #endif
@@ -57,6 +59,7 @@ struct JitModule {
 	int retfused, retextend, retmodule, retlast;
 	int framefused, frameextend, callfused;
 	int directcallreported, directretreported, callhelperreported, rethelperreported;
+	int linkreported;
 #endif
 	JitEntry entry[1];
 };
@@ -74,7 +77,8 @@ static int nslots = JitSlots;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 /* Keep the verified fused backend as default until the experimental code
  * selection has a reproducible gain on native Windows. Read once per VM. */
-static int jitoptimize, jitdirect;
+static int jitoptimize, jitdirect, jitlink;
+static uvlong jitlinks;
 int hostjitchainmode;
 static HostJitChainStats chainstats;
 static int jitmanaged, jitmframes, jitmcalls, jitrets, jitframes, jitcalls;
@@ -114,6 +118,7 @@ hostjitinit(void)
 		char *opt = getenv("INFERNO_WIN_JIT_CACHE");
 		jitoptimize = opt != nil && strcmp(opt, "1") == 0;
 		jitdirect = jithelpermode("INFERNO_WIN_JIT_DIRECT") == 1;
+		jitlink = jithelpermode("INFERNO_WIN_JIT_LINK") == 1;
 		hostjitchainmode = jithelpermode("INFERNO_WIN_JIT_CHAIN") == 1;
 		/* Helpers remain experimental pending native Windows tests. */
 		jitmanaged = jithelpermode("INFERNO_WIN_JIT_MOVP");
@@ -261,6 +266,115 @@ jitencode(Module *m, int index, JitEmit *e)
  * direct ops also have a singleton for a short remaining quantum. Other
  * unsupported or out-of-range operands use the VM.
  */
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Build immutable rel32 links before publishing RX. A successor must be
+ * a complete, nontrapping leaf suffix: no helper, pointer guard or FP
+ * operation. The original source result in RAX survives all failed checks.
+ * On success the target reconstructs any cached value at its normal entry. */
+static void
+jitlinkpatch(uchar *buf, usize off, usize dest)
+{
+	uint delta = (uint)(dest-off-4);
+	int k;
+	for(k = 0; k < 4; k++)
+		buf[off+k] = delta >> (8*k);
+}
+
+static void
+jitlinkedge(JitEmit *e, JitModule *j, int index, int nprog, usize pos)
+{
+	JitEntry *b;
+	int fail[5], n = 0, k;
+	if(index < 0 || index >= nprog ||
+	   (b = &j->entry[index])->n == 0 || !b->linkclean){
+		jb(e, 0xc3);
+		return;
+	}
+	/* cmp dword ptr [r9+remaining], target instructions; jl return */
+	jb(e, 0x41); jb(e, 0x81); jb(e, 0xb9);
+	jimm(e, offsetof(REG, jitlinkremaining), 4); jimm(e, b->n, 4);
+	fail[n++] = jitretbranch(e, 12);
+	if(b->fp){
+		/* The frame may have changed at direct CALL. An extended
+		 * frame is left to the regular dispatcher (which knows TR). */
+		jrawmem(e, J9, offsetof(REG, FP), 8, J10, 0);
+		jreg(e, 0x85, J10, J10);
+		fail[n++] = jitretbranch(e, 4);
+		jrawmem(e, J10, offsetof(Frame, t), 8, J11, 0);
+		jreg(e, 0x85, J11, J11);
+		fail[n++] = jitretbranch(e, 4);
+		jrawmem(e, J11, offsetof(Type, size), 8, J11, 0);
+		jb(e, 0x49); jb(e, 0x81); jb(e, 0xfb); jimm(e, b->fp, 4);
+		/* all failed checks converge on the original leaf return */
+		fail[n++] = jitretbranch(e, 12);
+	}
+	if(b->mp){
+		/* Module data remains unchanged. If not validated by the
+		 * source dispatch, defer to C for the full check. */
+		jrawmem(e, J9, offsetof(REG, jitlinkmp), 8, J11, 0);
+		jb(e, 0x49); jb(e, 0x81); jb(e, 0xfb); jimm(e, b->mp, 4);
+		fail[n++] = jitretbranch(e, 12);
+	}
+	jb(e, 0x41); jb(e, 0xbb); jimm(e, index+1, 4);
+	jrawmem(e, J9, offsetof(REG, jitlinkindex), 4, J11, 1);
+	jb(e, 0x45); jb(e, 0x31); jb(e, 0xdb); /* xor r11d,r11d */
+	jrawmem(e, J9, offsetof(REG, jitlinkremaining), 4, J11, 1);
+	jrawmem(e, J9, offsetof(REG, FP), 8, Jcx, 0);
+	jb(e, 0xe9); jimm(e, (intptr)b->off-(intptr)(pos+e->n+4), 4);
+	for(k = 0; k < n; k++)
+		jitlinkpatch(e->w, fail[k], e->n);
+	jb(e, 0xc3);
+}
+
+/* At most two edges per terminal, each with a separate guard path.
+ * Never patch published native pages, including on module unload. */
+static int
+jitlinkable(JitModule *j, int index, int nprog)
+{
+	return index >= 0 && index < nprog && j->entry[index].n != 0 && j->entry[index].linkclean;
+}
+
+static int
+jitlinkfinish(Module *m, JitModule *j, uchar *buf, usize words, usize *pos)
+{
+	JitEmit e;
+	JitEntry *b;
+	int i, fall, target, next;
+	for(i = 0; i < m->nprog; i++){
+		b = &j->entry[i];
+		if(!b->linkoff)
+			continue;
+		target = b->kind == JitBranch ? b->target-m->prog :
+			(b->ownfeatures & JitCall) ? m->prog[i].d.ins-m->prog : i+1;
+		next = i+1;
+		if(!jitlinkable(j, target, m->nprog) &&
+		   (b->kind != JitBranch || !jitlinkable(j, next, m->nprog))){
+			/* The reserved rel32 jump becomes the original plain RET. */
+			buf[b->linkoff-2] = JitRet;
+			memset(buf+b->linkoff-1, 0x90, 4);
+			continue;
+		}
+		memset(&e, 0, sizeof e);
+		if(b->kind == JitBranch){
+			jreg(&e, 0x85, Jax, Jax);
+			fall = jitretbranch(&e, 4);
+			jitlinkedge(&e, j, b->target-m->prog, m->nprog, *pos);
+			jitlinkpatch(e.w, fall, e.n);
+			jitlinkedge(&e, j, i+1, m->nprog, *pos);
+		}else if(b->ownfeatures & JitCall)
+			jitlinkedge(&e, j, m->prog[i].d.ins-m->prog, m->nprog, *pos);
+		else
+			jitlinkedge(&e, j, i+1, m->nprog, *pos);
+		if(*pos+e.n > words)
+			return 0;
+		jitlinkpatch(buf, b->linkoff-1, *pos);
+		memmove(buf+*pos, e.w, e.n);
+		*pos += e.n;
+	}
+	return 1;
+}
+#endif
+
 int
 hostjitcompile(Module *m)
 {
@@ -273,7 +387,7 @@ hostjitcompile(Module *m)
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 	JitEmit fast;
 	JitCache cache, next, empty, single, restore, reload[JitBlockMax];
-	int prevstore;
+	int prevstore, clean;
 #endif
 	JitEntry *b;
 	JitModule *j;
@@ -291,6 +405,7 @@ hostjitcompile(Module *m)
 			words += e.n+nelem(jitpad)+1
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 				+(jitoptimize ? 128 : 2) /* epilogue and optional stubs */
+				+(jitlink ? 320 : 0) /* two guarded rel32 edges */
 #endif
 				;
 	if(words == 0)
@@ -349,11 +464,23 @@ hostjitcompile(Module *m)
 			b->features = e.features;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 			b->ownfeatures = e.features;
+			b->linkclean = (e.kind == JitLinear || e.kind == JitBranch) &&
+				!(e.features & ~(JitBranches|JitReuse|JitMemOperands|JitStoreElide|JitLea));
 #endif
 			memmove(buf+pos, jitpad, sizeof(jitpad));
 			pos += nelem(jitpad);
 			memmove(buf+pos, e.w, e.n*sizeof(JitUnit));
 			pos += e.n;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			if(jitlink && jitdirect && (e.features & JitCall)){
+				/* Direct CALL's success ends in RET, with RAX=4.
+				 * Guards still return independently. */
+				buf[--pos] = 0xe9;
+				pos++;
+				b->linkoff = pos+1;
+				memset(buf+pos, 0, 4); pos += 4;
+			}
+#endif
 			n++;
 			kind = e.kind;
 			if(kind == JitBranch)
@@ -376,6 +503,13 @@ hostjitcompile(Module *m)
 		if(kind != JitBranch && kind != JitTail){
 			buf[pos++] = 0x31; buf[pos++] = 0xc0; /* xor eax,eax */
 		}
+#endif
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(jitlink && (kind == JitBranch || kind == JitLinear || kind == JitGuard)){
+			buf[pos++] = 0xe9;
+			j->entry[i-1].linkoff = pos+1;
+			memset(buf+pos, 0, 4); pos += 4;
+		}else
 #endif
 		buf[pos++] = JitRet;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
@@ -422,6 +556,9 @@ hostjitcompile(Module *m)
 #endif
 		fp = mp = 0;
 		features = 0;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		clean = 1;
+#endif
 		for(k = i-1; k >= first; k--){
 			b = &j->entry[k];
 			if(fp < b->fp)
@@ -435,6 +572,10 @@ hostjitcompile(Module *m)
 			b->target = target;
 			features |= b->features;
 			b->features = features;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			clean &= b->linkclean;
+			b->linkclean = clean;
+#endif
 		}
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
 		/* Fused-only terminals are reachable by fallthrough, not by
@@ -445,6 +586,12 @@ hostjitcompile(Module *m)
 			j->entry[i-1].n = 0;
 #endif
 	}
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	if(jitlink && !jitlinkfinish(m, j, buf, words, &pos)){
+		free(buf); free(j);
+		return 0;
+	}
+#endif
 	if(pos == 0){
 		free(buf);
 		free(j);
@@ -658,8 +805,8 @@ hostjitretreport(void)
 }
 #endif
 
-int
-hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
+static int
+jitrun(Module *m, int index, int budget, HostJitExit *exit, int allowlink)
 {
 	JitModule *j;
 	JitEntry *b;
@@ -670,11 +817,17 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 	int done;
 	uint off, fp, mp;
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
-	int shortentry = 0, failed = 0, retiring, k;
+	int shortentry = 0, failed = 0, retiring, k, linked;
+	WORD mpbound = 0;
 	uchar *oldex;
 #endif
 
 	exit->transferred = exit->snapshot = exit->guardfailed = 0;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	exit->linked = 0;
+#else
+	USED(allowlink);
+#endif
 	j = m->jit;
 	if(j == nil || index < 0 || index >= m->nprog)
 		return 0;
@@ -710,6 +863,9 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 		t = D2H(R.MP)->t;
 		if(t == nil || t->size < mp)
 			return 0;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		mpbound = t->size;
+#endif
 	}
 	fn = (JitFn)(arena+j->slot*slotsize+off);
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
@@ -727,6 +883,11 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 	if(retiring)
 		for(k = 0; k < done; k++)
 			exit->ops[k] = m->prog[index+k].op;
+	if(jitlink){
+		R.jitlinkindex = 0;
+		R.jitlinkremaining = allowlink && !shortentry ? budget-done : 0;
+		R.jitlinkmp = mpbound;
+	}
 	result = fn(R.FP, R.MP, b->kind == JitSingle && (b->features & JitMovp) ? hostjitmovp : nil, &R);
 	if(result == JitTransferred && retiring){
 		/* Do NOT touch m, j, b or source text after the tail helper.
@@ -734,6 +895,33 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 		exit->transferred = exit->snapshot = 1;
 		exit->pc = R.PC;
 		return done;
+	}
+	/* Only linkable ordinary exits/direct CALL can have set the index.
+	 * Helpers may reschedule or overwrite scratch: never inspect it on
+	 * helper returns. No linked successor may execute a helper. */
+	if(jitlink && !shortentry && !retiring && result <= 1 &&
+	   (b->kind == JitLinear || b->kind == JitGuard || b->kind == JitBranch ||
+	    (jitdirect && (b->features & JitCall))) &&
+	   (linked = R.jitlinkindex) != 0){
+		JitEntry *next = &j->entry[linked-1];
+		int call = (b->features & JitCall) != 0;
+		exit->linked = done;
+		exit->linkpc = m->prog+linked-1;
+		exit->pc = next->kind == JitBranch && result ? next->target : exit->linkpc+next->n;
+		exit->transferred = 1;
+		R.PC = exit->pc;
+		R.IC -= (call ? next->n : done+next->n-1);
+		if(cflag > 1){
+			jitreport(m, j, b, index, done, 0, 0, oldex, call);
+			jitreport(m, j, next, linked-1, next->n, 0, 0, oldex, 0);
+			if(!j->linkreported){
+				j->linkreported = 1;
+				print(HOSTJIT_ARCH " JIT: %s native successor linked\n", m->name);
+			}
+		}
+		if(cflag == 3)
+			jitlinks++;
+		return done+next->n;
 	}
 	if(result == JitGuardFailed){
 		failed = exit->guardfailed = 1;
@@ -777,7 +965,19 @@ hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
 	return done;
 }
 
+int
+hostjitrun(Module *m, int index, int budget, HostJitExit *exit)
+{
+	return jitrun(m, index, budget, exit, 1);
+}
+
 #if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+uvlong
+hostjitlinks(void)
+{
+	return jitlinks;
+}
+
 const HostJitChainStats *
 hostjitchainstats(void)
 {
@@ -787,7 +987,8 @@ hostjitchainstats(void)
 /* Chain ordinary native blocks and transferring terminals in C, under the
  * VM lock, without re-entering the general interpreter dispatch. Each native
  * entry retains its own frame/module bounds, quantum, PC and guard checks.
- * No generated code calls another native block. A helper may block, raise
+ * Bounded native successor jumps may run two leaf entries at once.
+ * A helper may block, raise
  * or reclaim its module: after it returns, use only the saved opcode (or
  * RET snapshot) and the *live* R to select the next entry.
  *
@@ -801,7 +1002,7 @@ hostjitchain(Module *m, int index, HostJitChainExit *last, HostJitProfile profil
 {
 	HostJitExit exit;
 	uintptr pc, base, off;
-	int blocks, done, op, prevop = INOP;
+	int blocks, done, op, prevop = INOP, cruns = 0;
 
 	last->dis = 0;
 	for(blocks = 0; blocks < HostJitChainMax && R.IC > 0; ){
@@ -809,7 +1010,7 @@ hostjitchain(Module *m, int index, HostJitChainExit *last, HostJitProfile profil
 		 * integer addresses before entry for diagnostics/profile only. */
 		pc = (uintptr)R.PC;
 		base = (uintptr)m->prog;
-		done = hostjitrun(m, index, R.IC, &exit);
+		done = jitrun(m, index, R.IC, &exit, blocks+1 < HostJitChainMax);
 		if(done <= 0){
 			/* The next PC was validated before the attempt; the
 			 * normal interpreter path need not repeat this lookup. */
@@ -818,14 +1019,16 @@ hostjitchain(Module *m, int index, HostJitChainExit *last, HostJitProfile profil
 		}
 		if(exit.snapshot)
 			op = exit.ops[done-1];
+		else if(exit.linked)
+			op = exit.linkpc[done-exit.linked-1].op;
 		else
 			op = ((Inst*)pc)[done-1].op;
-		last->pc = pc+(done-1)*sizeof(Inst);
+		last->pc = exit.linked ? (uintptr)(exit.linkpc+done-exit.linked-1) : pc+(done-1)*sizeof(Inst);
 		last->base = base;
 		last->op = op;
 		/* A link is counted only if its successor actually ran. */
 		if(blocks && cflag == 3){
-			if(blocks == 1)
+			if(!cruns++)
 				chainstats.runs++;
 			chainstats.links++;
 			switch(prevop){
@@ -836,7 +1039,15 @@ hostjitchain(Module *m, int index, HostJitChainExit *last, HostJitProfile profil
 			case IRET: chainstats.ret++; break;
 			}
 		}
-		if(profile != nil)
+		if(exit.linked){
+			/* The inner machine-code jump is counted separately from
+			 * C chain links. Preserve both per-block profile events. */
+			if(profile != nil){
+				profile((Inst*)pc, nil, exit.linked, 1, 0);
+				profile(exit.linkpc, nil, done-exit.linked, 1, 0);
+			}
+			blocks++;
+		}else if(profile != nil)
 			profile((Inst*)pc, exit.snapshot ? exit.ops : nil, done, 1, 0);
 		prevop = op;
 		blocks++;
