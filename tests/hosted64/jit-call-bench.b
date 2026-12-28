@@ -4,6 +4,8 @@ include "jit-mframe-target.m";
 CallBench: module { init: fn(); };
 N: con 500000;
 Repeats: con 1;
+# Local calls may complete within one Windows GetTickCount tick.
+Localrepeats: con 10*Repeats;
 sys: Sys;
 
 step(x: int): int
@@ -38,7 +40,7 @@ init()
 	remote(target, 10000);
 	t := sys->millisec();
 	x := 0;
-	for(k := 0; k < Repeats; k++){
+	for(k := 0; k < Localrepeats; k++){
 		x = local(N);
 		if(x != 58208)
 			raise "fail: local call checksum";

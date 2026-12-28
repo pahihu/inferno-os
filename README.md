@@ -432,7 +432,10 @@ for the raw measurements and tested revision.
   from Git Bash/MSYS after building. It resets all experimental switches
   for each profile, rotates the order, validates arithmetic and call
   checksums plus the real Polyhedra probe, and reports raw timings and
-  six workload medians. An optional third argument selects profiles,
+  six workload medians. Local calls use ten times the batch count to
+  reduce Windows clock quantization; correctly computed zero-duration
+  samples are retried up to twice, and valid rows are printed immediately.
+  An optional third argument selects profiles,
   e.g. `"interp reference inline multi transfer linkfast"`.
   Linux requires the Microsoft-ABI verification build. Select Windows
   defaults only after native measurements and smoke/GUI regression;
