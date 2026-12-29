@@ -50,6 +50,9 @@ configure()
     if [ "$1" = default ]; then
         unset INFERNO_WIN_JIT_CACHE INFERNO_WIN_JIT_MOVP INFERNO_WIN_JIT_FRAME INFERNO_WIN_JIT_MFRAME INFERNO_WIN_JIT_CALL INFERNO_WIN_JIT_MCALL INFERNO_WIN_JIT_RET
         unset INFERNO_WIN_JIT_FRAMEINLINE INFERNO_WIN_JIT_MFRAMEINLINE INFERNO_WIN_JIT_CHAIN INFERNO_WIN_JIT_DIRECT INFERNO_WIN_JIT_LINK INFERNO_WIN_JIT_RETLINK INFERNO_WIN_JIT_MULTILINK INFERNO_WIN_JIT_TRANSFERLINK INFERNO_WIN_JIT_LINKFAST
+        # On native Windows also measure the real implicit startup mode.
+        # The Linux verification build still needs explicit -c1.
+        if [ "$platform" = Nt/amd64 ]; then mode=default; fi
         return
     fi
     export INFERNO_WIN_JIT_CACHE=0 INFERNO_WIN_JIT_MOVP=0 INFERNO_WIN_JIT_FRAME=0 INFERNO_WIN_JIT_MFRAME=0 INFERNO_WIN_JIT_CALL=0 INFERNO_WIN_JIT_MCALL=0 INFERNO_WIN_JIT_RET=0
@@ -78,7 +81,11 @@ uname -a
 printf '%s\n' "${PROCESSOR_IDENTIFIER:-}"
 for p in $profiles; do
     configure "$p"
-    printf 'profile %s -c%s\n' "$p" "$mode"
+    if [ "$mode" = default ]; then
+        printf 'profile %s implicit startup\n' "$p"
+    else
+        printf 'profile %s -c%s\n' "$p" "$mode"
+    fi
     if [ "$p" = default ]; then
         printf '%s\n' 'All JIT tuning switches unset (compiled-in defaults)'
     else
@@ -93,12 +100,14 @@ while [ "$i" -le "$reps" ]; do
     order=$(printf '%s\n' "$@" | awk -v rev="$((i%2))" '{a[NR]=$0} END {for(j=1;j<=NR;j++) print a[rev ? j : NR+1-j]}')
     for p in $order; do
         configure "$p"
+        copt=
+        if [ "$mode" != default ]; then copt="-c$mode"; fi
         attempt=1
         while :; do
             out=$(
-                "$emu" -r "$ROOT" -c"$mode" -d /tmp/hosted64-tune-jit-bench.dis </dev/null &&
-                "$emu" -r "$ROOT" -c"$mode" -d /tmp/hosted64-tune-jit-call-bench.dis </dev/null &&
-                "$emu" -r "$ROOT" -c"$mode" -d /tmp/hosted64-tune-polyhedra.dis </dev/null
+                "$emu" -r "$ROOT" ${copt:+"$copt"} -d /tmp/hosted64-tune-jit-bench.dis </dev/null &&
+                "$emu" -r "$ROOT" ${copt:+"$copt"} -d /tmp/hosted64-tune-jit-call-bench.dis </dev/null &&
+                "$emu" -r "$ROOT" ${copt:+"$copt"} -d /tmp/hosted64-tune-polyhedra.dis </dev/null
             )
             # Validate every checksum/marker before deciding whether to
             # retry a zero-duration sample. Do not retry incorrect results.

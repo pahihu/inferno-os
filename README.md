@@ -177,12 +177,13 @@ release suite on a physical Apple M2 Pro.
 
 ### Build and package a release candidate
 
-On the target native host (Linux AMD64, Linux ARM64 or Apple Silicon),
+On the target native host (Linux AMD64, Linux ARM64, Apple Silicon or Windows AMD64),
 from the committed source checkout:
 
 ```sh
 ./release-hosted64.sh ../release-out             # console only
-./release-hosted64.sh --x11 ../release-out       # console + X11
+./release-hosted64.sh --x11 ../release-out       # console + X11 (Unix)
+./release-hosted64.sh --win ../release-out       # console + native GDI (Windows)
 ```
 
 The script performs a fresh build, verifies the relocated installation,
@@ -201,6 +202,49 @@ After extraction, use `./run-inferno`, `./run-inferno -c0`, or (X11 variant)
 Use `./run-limbo` to compile programs against the packaged modules.
 No rebuild is required for normal use; Xcode command line tools are
 needed to rerun the native encoder smoke checks.
+
+#### Windows AMD64 release qualification
+
+The native Windows smoke and interactive desktop tests passed at revision
+`f576817` (maintainer report, 2026-12-29). The startup-default LinkFast
+configuration is ready for release qualification, not yet a qualified
+distribution archive. From Git Bash/MSYS on a native Windows desktop,
+with a whitespace-free checkout path, the same native 64-bit GCC/LLVM-MinGW
+toolchain used for the tests, Git, tar, file and objdump (or llvm-objdump):
+
+```sh
+./release-hosted64.sh --win ../release-out
+```
+
+This builds the console and native GDI versions (no X11 dependency),
+reruns both smoke suites and the three-mode Windows GUI regression from
+the relocated package, checks the PE32+ architecture and system DLL imports,
+and benchmarks interpreter, compiled-in defaults and explicit LinkFast
+across six workloads. It extracts the versioned tar.gz into a separate
+path containing spaces and tests the shell and cmd.exe launchers there.
+The external smoke log also records the final archive-launcher check.
+A console-only Windows archive can be built without `--win`.
+The historical `--x11` build/release option remains an alias for native
+GDI on Windows. The package check requires an interactive desktop for
+the GDI target; the compiler is needed for qualification, not normal use.
+
+Extract the `windows-amd64-win` archive into a writable directory.
+From cmd.exe (or from Explorer for the window manager):
+
+```bat
+run-inferno.cmd
+run-inferno.cmd -c0
+run-inferno-wm.cmd
+run-inferno-wm.cmd -c0
+run-limbo.cmd -o example.dis example.b
+```
+
+The equivalent extensionless launchers work under Git Bash. For Limbo,
+use relative or native Windows paths. Verify the SHA-256 checksum and
+manually exercise the toolbar, Shell, Manual, Files, Polyhedra, menu
+interaction and clean exit with both startup modes in the extracted archive.
+Record Windows version, CPU, HOSTED64-BUILD, smoke and benchmark logs, and
+any failures before publishing. No installer or signing is implied.
 
 To repeat timings in a built or extracted tree:
 
@@ -457,9 +501,9 @@ for the raw measurements and tested revision.
   (real), 234/1297 (mixed), 219/1469 (local calls), 172/234 (module calls)
   and 1750/1859 (Polyhedra). All 360 samples passed checksums. LinkFast
   had the best equal-weight geometric mean speedup (3.43x); fused3 was
-  faster on Polyhedra (1547 ms). Final native Windows smoke and interactive
-  GUI qualification are still required before accepting the startup-default
-  candidate. In a native Windows desktop graphical build, run
+  faster on Polyhedra (1547 ms). Native Windows smoke and interactive GUI
+  tests subsequently passed at the startup-default revision (maintainer
+  report); final relocated archive qualification is still required. In a native Windows desktop graphical build, run
   `sh tests/hosted64/win-qualify.sh` (it clears tuning overrides and tests
   visible window startup, direct pointer delivery and window-manager
   pointer delivery in explicit interpreter, explicit JIT and implicit

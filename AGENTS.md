@@ -38,8 +38,11 @@
   TRANSFERLINK, LINKFAST=1; MOVP, FRAME, MFRAME, CALL, MCALL, RET=3;
   CHAIN=0. Individual explicit zero/mode overrides remain supported;
   absence restores the default. AMD64_HYBRID_TEST uses the same configuration.
-  Do not declare the startup candidate qualified until native Windows
-  smoke and GUI qualification pass. Other hosted targets are unchanged.
+  Native Windows smoke and GUI tests passed at f576817 (maintainer report);
+  do not declare the distribution qualified until the relocated Windows
+  archive and manual desktop checks pass. Use --win on native Windows
+  and keep both console and GDI binaries in the GUI archive. Other hosted
+  targets are unchanged.
   The native
   Microsoft ABI leaf blocks must not call C, touch the host stack or use
   nonvolatile registers. Standalone MOVP helper entries may tail-jump to

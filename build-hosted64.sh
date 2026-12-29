@@ -10,9 +10,16 @@ MINGW64_NT-*/x86_64|MSYS_NT-*/x86_64) host=Nt; objtype=amd64;;
 *) echo "unsupported host; run on Linux x86_64/aarch64, native Apple Silicon, or MSYS2/MinGW64 x86_64" >&2; exit 1;;
 esac
 mode=console
-if [ "${1:-}" = --x11 ]; then mode=x11; shift; fi
+case "${1:-}" in
+--x11) mode=x11; shift;;
+--win) mode=win; shift;;
+esac
+if [ "$host" = Nt ] && [ "$mode" = x11 ]; then mode=win; fi
+if [ "$host" != Nt ] && [ "$mode" = win ]; then
+    echo "--win requires native Windows AMD64" >&2; exit 1
+fi
 if [ "$#" -ne 1 ]; then
-    echo "usage: $0 [--x11] NEW_BUILD_DIRECTORY" >&2
+    echo "usage: $0 [--x11|--win] NEW_BUILD_DIRECTORY" >&2
     exit 1
 fi
 # Do not overwrite any existing source or installed tree.
@@ -73,7 +80,7 @@ else
     (cd "emu/$host"; mk CONF=emu-headless X11LIBS= install)
     cp "$bin/emu-headless" "$bin/emu"
 fi
-if [ "$mode" = x11 ]; then
+if [ "$mode" != console ]; then
     if [ "$host" = MacOSX ]; then
         x11=${X11_PREFIX:-/opt/X11}
         case "$x11" in *[[:space:]]*) echo 'X11_PREFIX must contain no whitespace' >&2; exit 1;; esac
@@ -92,14 +99,14 @@ do
     echo "Building $d"
     (cd "$d"; mk install)
 done
-if [ "$mode" = x11 ]; then
+if [ "$mode" != console ]; then
     for d in appl/wm appl/acme
     do
         (cd "$d"; mk install)
     done
 fi
 tests/hosted64/smoke.sh
-if [ "$mode" = x11 ]; then
+if [ "$mode" != console ]; then
     INFERNO_SMOKE_EMU=emu-headless tests/hosted64/smoke.sh
 fi
 tree=$(git -C "$src" rev-parse "$revision^{tree}")

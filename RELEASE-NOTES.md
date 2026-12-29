@@ -1,6 +1,6 @@
 # Inferno hosted64 0.1.0-rc1
 
-First hosted LP64 release candidate based on pahihu/inferno-os and the
+First hosted 64-bit release candidate based on pahihu/inferno-os and the
 caerwynj/inferno64 Linux AMD64 port. The upstream Fourth Edition version
 string is retained; HOSTED64-VERSION identifies this distribution.
 
@@ -16,7 +16,9 @@ string is retained; HOSTED64-VERSION identifies this distribution.
 - Windows AMD64 startup-default candidate selects the tuned LinkFast hybrid
   JIT automatically; `-c0` and `EMU=-c0` select interpretation. Native
   performance measurements passed on AMD Family 25 Model 80; the candidate
-  still requires Windows smoke and desktop qualification before release.
+  passed native Windows smoke and GUI tests at revision `f576817`
+  (maintainer report, 2026-12-29). Distribution archive qualification
+  remains pending.
 - Linux ARM64 selects the shared hybrid JIT with explicit `-c1`, using
   a page-aligned W^X executable arena; interpretation remains the default.
   Startup was confirmed on Raspberry Pi 5 (Debian Trixie); native release
@@ -41,6 +43,12 @@ for the headless console, `./run-inferno -c0` to disable automatic JIT,
 or `./run-inferno-wm` for the X11 graphical environment (X11 archive only).
 Start XQuartz first on macOS. XQuartz is external, not bundled.
 Use `./run-limbo -o example.dis example.b` to compile Limbo sources.
+
+Windows AMD64 uses LLP64, and the native GDI package needs no X11.
+Use `run-inferno.cmd`, `run-inferno-wm.cmd`, and `run-limbo.cmd` from
+cmd.exe (or the equivalent Git Bash launchers). `-c0` disables the automatic
+JIT. Build the Windows GUI release with `./release-hosted64.sh --win
+../release-out` on a native Windows desktop.
 
 These are command-line/GUI tarballs, not signed or notarized macOS
 application bundles or installers. No developer certificate is assumed.
@@ -97,6 +105,11 @@ independently inspected by the repository maintainer's automation.
 Shell, Manual and Files were confirmed on the previous native GUI
 revision; a manual check of those applications in the extracted X11
 release archive is still recommended. See SMOKE.txt for automatic results.
+
+Windows AMD64 release packaging requires the relocated smoke suites,
+three-mode GDI qualification, PE32+ and DLL-import audit, six-workload
+benchmark and archive-launcher checks. The final extracted archive must
+also pass manual desktop exercises in both modes before publication.
 
 This hosted release does not qualify legacy 32-bit or native kernels,
 full Linux ARM64 GUI/release qualification, all optional applications or
