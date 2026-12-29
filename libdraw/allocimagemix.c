@@ -2,7 +2,7 @@
 #include "draw.h"
 
 Image*
-allocimagemix(Display *d, ulong color1, ulong color3)
+allocimagemix(Display *d, u32 color1, u32 color3)
 {
 	Image *t, *b;
 	static Image *qmask;

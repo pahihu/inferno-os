@@ -52,17 +52,27 @@ static	int		maxysize;
 static	int		attached;
 static	int		isunicode = 1;
 static	HCURSOR		hcursor;
+static	int		mousebuttons;
+static	POINT		mousepos;
 
 char	*argv0 = "inferno";
 static	ulong	*data;
 
 extern	DWORD	PlatformId;
+#ifdef NT_AMD64
+extern	char	gkscanid[];
+#else
 char*	gkscanid = "emu_win32vk";
+#endif
 
 int WINAPI
 WinMain(HINSTANCE winst, HINSTANCE wprevinst, LPSTR cmdline, int wcmdshow)
 {
 	inst = winst;
+#ifdef NT_AMD64
+	strncpy(gkscanid, "emu_win32vk", 31);
+	gkscanid[31] = '\0';
+#endif
 	previnst = wprevinst;
 	cmdshow = wcmdshow;
 
@@ -166,8 +176,20 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 	PALETTEENTRY *pal;
 	int bsh, bsw, sx, sy;
 
-	if(attached)
+#ifdef NT_AMD64
+	/* The hosted console executable enters main(), not WinMain().
+	 * Initialize the GDI state before creating its first window. */
+	if(inst == nil){
+		inst = GetModuleHandle(nil);
+		cmdshow = SW_SHOWNORMAL;
+		strcpy(gkscanid, "emu_win32vk");
+	}
+#endif
+	if(attached){
+		c = displaychan;
+		k = chantodepth(c);
 		goto Return;
+	}
 
 	/* Compute bodersizes */
 	memset(&bs, 0, sizeof(bs));
@@ -175,9 +197,9 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 	bsw = bs.right - bs.left;
 	bsh = bs.bottom - bs.top;
 	sx = GetSystemMetrics(SM_CXFULLSCREEN) - bsw;
-	Xsize -= Xsize % 4;	/* Round down */
 	if(Xsize > sx)
 		Xsize = sx;
+	Xsize -= Xsize % 4;	/* DIB scan lines are DWORD-aligned */
 	sy = GetSystemMetrics(SM_CYFULLSCREEN) - bsh + 20;
 	if(Ysize > sy)
 		Ysize = sy;
@@ -248,7 +270,7 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 	}
 	i = RealizePalette(screen);
 	GdiFlush();
-	bits = CreateDIBSection(screen, bmi, DIB_RGB_COLORS, &data, nil, 0);
+	bits = CreateDIBSection(screen, bmi, DIB_RGB_COLORS, (void**)&data, nil, 0);
 	if(bits == nil){
 		fprint(2, "CreateDIBSection failed\n");
 		return nil;
@@ -256,7 +278,18 @@ attachscreen(Rectangle *r, ulong *chan, int *d, int *width, int *softscreen)
 
 	SelectObject(screen, bits);
 	GdiFlush();
+#ifdef NT_AMD64
+	{
+		HANDLE thread = CreateThread(0, 0, winproc, nil, 0, &h);
+		if(thread == nil){
+			fprint(2, "cannot start window thread: %ud\n", (uint)GetLastError());
+			return nil;
+		}
+		CloseHandle(thread);
+	}
+#else
 	CreateThread(0, 16384, winproc, nil, 0, &h);
+#endif
 	attached = 1;
 
     Return:
@@ -283,7 +316,8 @@ flushmemscreen(Rectangle r)
 	wr.top = r.min.y;
 	wr.right = r.max.x;
 	wr.bottom = r.max.y;
-	InvalidateRect(window, &wr, 0);
+	if(window != nil)
+		InvalidateRect(window, &wr, 0);
 }
 
 static void
@@ -322,12 +356,12 @@ WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 		SetCursor(dcurs);
 		break;
 	case WM_MOUSEWHEEL:
-		if((int)wparam>0)
+		if((short)HIWORD(wparam) > 0)
 			b = 8;
 		else
 			b = 16;
-		m.x = LOWORD(lparam);
-		m.y = HIWORD(lparam);
+		m.x = (short)LOWORD(lparam);
+		m.y = (short)HIWORD(lparam);
 		ScreenToClient(hwnd, &m);
 		goto mok;
 	case WM_LBUTTONDBLCLK:
@@ -348,8 +382,8 @@ WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 	case WM_RBUTTONDOWN:
 		b = 0;
 	process:
-		m.x = LOWORD(lparam);
-		m.y = HIWORD(lparam);
+		m.x = (short)LOWORD(lparam);
+		m.y = (short)HIWORD(lparam);
 	mok:
 		if(wparam & MK_LBUTTON)
 			b |= 1;
@@ -361,7 +395,28 @@ WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 			else
 				b |= 4;  //right button
 		}
+		#ifdef NT_AMD64
+		if(msg != WM_MOUSEMOVE && getenv("INFERNO_WIN_INPUT_TRACE") != nil)
+			fprint(2, "win-input: GDI msg=%ux buttons=%d x=%ld y=%ld\n",
+				(uint)msg, (int)b, (long)m.x, (long)m.y);
+#endif
+		mousepos = m;
+		mousebuttons = b & 7;
 		mousetrack(b, m.x, m.y, 0);
+		/* Keep button-up messages when dragging outside the client area. */
+		if(mousebuttons && GetCapture() != hwnd)
+			SetCapture(hwnd);
+		else if(!mousebuttons && GetCapture() == hwnd)
+			ReleaseCapture();
+		if(msg == WM_MOUSEWHEEL)
+			mousetrack(mousebuttons, m.x, m.y, 0);
+		break;
+	case WM_CAPTURECHANGED:
+		/* A system menu, another window or cancellation can steal capture. */
+		if(mousebuttons){
+			mousebuttons = 0;
+			mousetrack(0, mousepos.x, mousepos.y, 0);
+		}
 		break;
 	case WM_SYSKEYDOWN:
 		if(gkscanq)
@@ -595,12 +650,17 @@ winproc(LPVOID x)
 	}
 
 	if(window == nil){
-		fprint(2, "can't make window\n");
+		fprint(2, "can't make window: %ud\n", (uint)GetLastError());
 		ExitThread(0);
 	}
 
 	SetForegroundWindow(window);
 	ShowWindow(window, cmdshow);
+#ifdef NT_AMD64
+	/* STARTUPINFO can override the first ShowWindow call. */
+	if(!IsWindowVisible(window) && cmdshow != SW_HIDE)
+		ShowWindow(window, SW_SHOW);
+#endif
 	UpdateWindow(window);
 	// CloseWindow(window);
 
@@ -643,7 +703,7 @@ drawcursor(Drawcursor* c)
 		oh = hcursor;
 		hcursor = NULL;
 		if(oh != NULL) {
-			SendMessage(window, WM_SETCURSOR, (int)window, 0);
+			SendMessage(window, WM_SETCURSOR, (WPARAM)window, 0);
 			DestroyCursor(oh);
 		}
 		return;
@@ -687,7 +747,7 @@ drawcursor(Drawcursor* c)
 	if(nh != NULL) {
 		oh = hcursor;
 		hcursor = nh;
-		SendMessage(window, WM_SETCURSOR, (int)window, 0);
+		SendMessage(window, WM_SETCURSOR, (WPARAM)window, 0);
 		if(oh != NULL)
 			DestroyCursor(oh);
 	}else{

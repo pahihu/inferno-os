@@ -5,6 +5,9 @@
 #include	<winsock.h>
 #undef Unknown
 #include	<excpt.h>
+#ifdef NT_AMD64
+#include <stdio.h>
+#endif
 #include	"dat.h"
 #include	"fns.h"
 #include	"error.h"
@@ -27,14 +30,46 @@ static	int	donetermset = 0;
 static	int sleepers = 0;
 
 
+#ifdef NT_AMD64
+typedef struct Osproc Osproc;
+struct Osproc {
+	HANDLE event;
+	HANDLE thread;
+};
+__thread Proc *up;
+#else
 __declspec(thread)       Proc    *up;
+#endif
 
 HANDLE	ntfd2h(int);
 int	nth2fd(HANDLE);
 void	termrestore(void);
 char *hosttype = "Nt";
+#ifndef NT_AMD64
 char *cputype = "386";
 void	(*coherence)(void) = nofence;
+#endif
+
+#ifdef NT_AMD64
+enum {
+	MAXNTFD = 4096,
+};
+static Lock fdtablk;
+static HANDLE fdtab[MAXNTFD];
+
+static void
+fdtabfree(int fd)
+{
+	int slot;
+
+	if(fd < 3 || fd >= 3 + MAXNTFD)
+		return;
+	slot = fd - 3;
+	lock(&fdtablk);
+	fdtab[slot] = nil;
+	unlock(&fdtablk);
+}
+#endif
 
 static void
 pfree(Proc *p)
@@ -62,22 +97,45 @@ pfree(Proc *p)
 	}
 	free(e->user);
 	free(p->prog);
+#ifdef NT_AMD64
+	if(p->os != nil){
+		Osproc *op = (Osproc*)p->os;
+		if(op->event != nil)
+			CloseHandle(op->event);
+		if(op->thread != nil)
+			CloseHandle(op->thread);
+		free(op);
+	}
+#else
 	CloseHandle((HANDLE)p->os);
+#endif
 	free(p);
 }
 
 void
 osblock(void)
 {
+#ifdef NT_AMD64
+	Osproc *op = (Osproc*)up->os;
+	if(op == nil || WaitForSingleObject(op->event, INFINITE) != WAIT_OBJECT_0)
+		panic("osblock failed");
+#else
 	if(WaitForSingleObject((HANDLE)up->os, INFINITE) != WAIT_OBJECT_0)
 		panic("osblock failed");
+#endif
 }
 
 void
 osready(Proc *p)
 {
+#ifdef NT_AMD64
+	Osproc *op = (Osproc*)p->os;
+	if(op == nil || SetEvent(op->event) == FALSE)
+		panic("osready failed");
+#else
 	if(SetEvent((HANDLE)p->os) == FALSE)
 		panic("osready failed");
+#endif
 }
 
 void
@@ -89,6 +147,7 @@ pexit(char *msg, int t)
 
 LONG TrapHandler(LPEXCEPTION_POINTERS ureg);
 
+#ifndef NT_AMD64
 __cdecl
 Exhandler(EXCEPTION_RECORD *rec, void *frame, CONTEXT *context, void *dcon)
 {
@@ -98,6 +157,7 @@ Exhandler(EXCEPTION_RECORD *rec, void *frame, CONTEXT *context, void *dcon)
 	TrapHandler(&ep);
 	return ExceptionContinueExecution;
 }
+#endif
 
 DWORD WINAPI
 tramp(LPVOID p)
@@ -123,9 +183,22 @@ kproc(char *name, void (*func)(void*), void *arg, int flags)
 	p = newproc();
 	if(p == nil)
 		panic("out of kernel processes");
+#ifdef NT_AMD64
+	{
+		Osproc *op = malloc(sizeof(Osproc));
+		if(op == nil)
+			panic("can't allocate os proc");
+		op->event = CreateEvent(NULL, FALSE, FALSE, NULL);
+		op->thread = nil;
+		if(op->event == NULL)
+			panic("can't allocate os event");
+		p->os = op;
+	}
+#else
 	p->os = CreateEvent(NULL, FALSE, FALSE, NULL);
 	if(p->os == NULL)
 		panic("can't allocate os event");
+#endif
 		
 	if(flags & KPDUPPG) {
 		pg = up->env->pgrp;
@@ -162,15 +235,33 @@ kproc(char *name, void (*func)(void*), void *arg, int flags)
 	procs.tail = p;
 	unlock(&procs.l);
 
+#ifdef NT_AMD64
+	{
+		Osproc *op = (Osproc*)p->os;
+		HANDLE th = CreateThread(0, 0, tramp, p, 0, &h);
+		if(th == NULL)
+			panic("ran out of kernel processes");
+		op->thread = th;
+		p->pid = (u32)h;
+	}
+#else
 	p->pid = (int)CreateThread(0, 16384, tramp, p, 0, &h);
 	if(p->pid <= 0)
 		panic("ran out of  kernel processes");
+#endif
 }
 
 #if(_WIN32_WINNT >= 0x0400)
+#ifdef NT_AMD64
+void APIENTRY sleepintr(ULONG_PTR param)
+{
+	USED(param);
+}
+#else
 void APIENTRY sleepintr(DWORD param)
 {
 }
+#endif
 #endif
 
 void
@@ -181,7 +272,13 @@ oshostintr(Proc *p)
 	p->intwait = 0;
 #if(_WIN32_WINNT >= 0x0400)
 	if(p->syscall == SYS_SLEEP) {
+#ifdef NT_AMD64
+		Osproc *op = (Osproc*)p->os;
+		if(op != nil && op->thread != nil)
+			QueueUserAPC(sleepintr, op->thread, (ULONG_PTR)p->pid);
+#else
 		QueueUserAPC(sleepintr, (HANDLE) p->pid, (DWORD) p->pid);
+#endif
 	}
 #endif
 }
@@ -199,10 +296,15 @@ readkbd(void)
 	DWORD r;
 	char buf[1];
 
+#ifdef NT_AMD64
+	if(ReadFile(kbdh, buf, sizeof(buf), &r, 0) == FALSE || r == 0)
+		pexit("keyboard thread", 0);
+#else
 	if(ReadFile(kbdh, buf, sizeof(buf), &r, 0) == FALSE)
 		panic("keyboard fail");
 	if (r == 0)
 		panic("keyboard EOF");
+#endif
 
 	if (buf[0] == 0x03) {
 		// INTR (CTRL+C)
@@ -260,6 +362,23 @@ TrapHandler(LPEXCEPTION_POINTERS ureg)
 	char buf[ERRMAX];
 
 	code = ureg->ExceptionRecord->ExceptionCode;
+#ifdef NT_AMD64
+	/* Keep the Dis exception unchanged, but permit symbolizing a native fault
+	 * in the matching unstripped executable (including with ASLR enabled). */
+	if(code == EXCEPTION_ACCESS_VIOLATION &&
+	   getenv("INFERNO_WIN_FAULT_TRACE") != nil){
+		EXCEPTION_RECORD *er = ureg->ExceptionRecord;
+		uintptr base = (uintptr)GetModuleHandle(nil);
+		uintptr pc = (uintptr)er->ExceptionAddress;
+		fprintf(stderr, "emu: native access violation pc=%p image-base=%p rva=0x%llx",
+			er->ExceptionAddress, (void*)base, (unsigned long long)(pc-base));
+		if(er->NumberParameters >= 2)
+			fprintf(stderr, " operation=%llu address=%p",
+				(unsigned long long)er->ExceptionInformation[0],
+				(void*)er->ExceptionInformation[1]);
+		fprintf(stderr, "\n");
+	}
+#endif
 	// pc = ureg->ContextRecord->Eip;
 
 	name = nil;
@@ -289,8 +408,18 @@ TrapHandler(LPEXCEPTION_POINTERS ureg)
 	case EXCEPTION_FLT_STACK_CHECK:
 	case EXCEPTION_FLT_UNDERFLOW:
 		/* clear exception flags and ensure safe empty state */
+#ifdef NT_AMD64
+		{
+			u32 mxcsr;
+			__asm__ __volatile__("fnclex; fninit");
+			__asm__ __volatile__("stmxcsr %0" : "=m"(mxcsr));
+			mxcsr &= ~0x3fU; /* clear SSE status, preserve control */
+			__asm__ __volatile__("ldmxcsr %0" : : "m"(mxcsr));
+		}
+#else
 		_asm { fnclex };
 		_asm { fninit };
+#endif
 	}
 	disfault(nil, name);
 	/* not reached */
@@ -349,6 +478,10 @@ libinit(char *imod)
 	char *uns;
 
 	os.dwOSVersionInfoSize = sizeof(os);
+#ifdef NT_AMD64
+	extern void (*coherence)(void);
+	coherence = nofence;
+#endif
 	if(!GetVersionEx(&os))
 		panic("can't get os version");
 	PlatformId = os.dwPlatformId;
@@ -359,8 +492,10 @@ libinit(char *imod)
 	}
 	termset();
 
+#ifndef NT_AMD64
 	if((int)INVALID_HANDLE_VALUE != -1 || sizeof(HANDLE) != sizeof(int))
 		panic("invalid handle value or size");
+#endif
 
 	if(WSAStartup(MAKEWORD(1, 1), &wasdat) != 0)
 		panic("no winsock.dll");
@@ -397,24 +532,41 @@ libinit(char *imod)
 void
 FPsave(void *fptr)
 {
+#ifdef NT_AMD64
+	FPU *f = fptr;
+	__asm__ __volatile__("fnstenv (%0)" : : "r"(f->env) : "memory");
+	__asm__ __volatile__("stmxcsr %0" : "=m"(f->mxcsr));
+#else
 	_asm {
 		mov	eax, fptr
 		fstenv	[eax]
 	}
+#endif
 }
 
 void
 FPrestore(void *fptr)
 {
+#ifdef NT_AMD64
+	FPU *f = fptr;
+	__asm__ __volatile__("fldenv (%0)" : : "r"(f->env) : "memory");
+	__asm__ __volatile__("ldmxcsr %0" : : "m"(f->mxcsr));
+#else
 	_asm {
 		mov	eax, fptr
 		fldenv	[eax]
 	}
+#endif
 }
 
 ulong
 umult(ulong a, ulong b, ulong *high)
 {
+#ifdef NT_AMD64
+	unsigned long long p = (unsigned long long)a * (unsigned long long)b;
+	*high = (ulong)(p >> 32);
+	return (ulong)p;
+#else
 	ulong lo, hi;
 
 	_asm {
@@ -426,14 +578,21 @@ umult(ulong a, ulong b, ulong *high)
 	}
 	*high = hi;
 	return lo;
+#endif
 }
 
 int
 close(int fd)
 {
+	HANDLE h;
 	if(fd == -1)
 		return 0;
-	CloseHandle(ntfd2h(fd));
+	h = ntfd2h(fd);
+	if(h != INVALID_HANDLE_VALUE)
+		CloseHandle(h);
+#ifdef NT_AMD64
+	fdtabfree(fd);
+#endif
 	return 0;
 }
 
@@ -441,6 +600,7 @@ int
 read(int fd, void *buf, uint n)
 {
 	HANDLE h;
+	DWORD nr;
 
 	if(fd == 0)
 		h = kbdh;
@@ -448,15 +608,20 @@ read(int fd, void *buf, uint n)
 		h = ntfd2h(fd);
 	if(h == INVALID_HANDLE_VALUE)
 		return -1;
-	if(!ReadFile(h, buf, n, &n, NULL))
+	if(!ReadFile(h, buf, n, &nr, NULL))
 		return -1;
-	return n;
+	return (int)nr;
 }
 
 int
+#ifdef NT_AMD64
+write(int fd, const void *buf, uint n)
+#else
 write(int fd, void *buf, uint n)
+#endif
 {
 	HANDLE h;
+	DWORD nw;
 
 	if(fd == 1 || fd == 2){
 		if(!donetermset)
@@ -467,31 +632,68 @@ write(int fd, void *buf, uint n)
 			h = errh;
 		if(h == INVALID_HANDLE_VALUE)
 			return -1;
-		if(!WriteFile(h, buf, n, &n, NULL))
+		if(!WriteFile(h, buf, n, &nw, NULL))
 			return -1;
-		return n;
+		return (int)nw;
 	}
-	if(!WriteFile(ntfd2h(fd), buf, n, &n, NULL))
+	if(!WriteFile(ntfd2h(fd), buf, n, &nw, NULL))
 		return -1;
-	return n;
+	return (int)nw;
 }
 
 /*
  * map handles and fds.
- * this code assumes sizeof(HANDLE) == sizeof(int),
- * that INVALID_HANDLE_VALUE is -1, and assumes
- * that all tests of invalid fds check only for -1, not < 0
+ * on 64-bit Windows, HANDLE is 64-bit so use a slot table instead of truncating.
  */
 int
 nth2fd(HANDLE h)
 {
+#ifdef NT_AMD64
+	int i;
+
+	if(h == INVALID_HANDLE_VALUE || h == nil)
+		return -1;
+	lock(&fdtablk);
+	for(i = 0; i < MAXNTFD; i++){
+		if(fdtab[i] == nil){
+			fdtab[i] = h;
+			unlock(&fdtablk);
+			return i + 3;
+		}
+	}
+	unlock(&fdtablk);
+	panic("nth2fd: handle table full");
+	return -1;
+#else
 	return (int)h;
+#endif
 }
 
 HANDLE
 ntfd2h(int fd)
 {
+#ifdef NT_AMD64
+	HANDLE h;
+	int slot;
+
+	if(fd == -1)
+		return INVALID_HANDLE_VALUE;
+	if(fd == 0)
+		return kbdh;
+	if(fd == 1)
+		return conh;
+	if(fd == 2)
+		return errh;
+	slot = fd - 3;
+	if(slot < 0 || slot >= MAXNTFD)
+		return INVALID_HANDLE_VALUE;
+	lock(&fdtablk);
+	h = fdtab[slot];
+	unlock(&fdtablk);
+	return h != nil ? h : INVALID_HANDLE_VALUE;
+#else
 	return (HANDLE)fd;
+#endif
 }
 
 void
@@ -513,13 +715,18 @@ sbrk(int size)
 {
 	void *brk;
 
-	brk = VirtualAlloc(NULL, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE); 	
+#ifdef NT_AMD64
+	brk = VirtualAlloc(NULL, size, MEM_COMMIT, PAGE_READWRITE);
+#else
+	brk = VirtualAlloc(NULL, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+#endif
 	if(brk == 0)
 		return (void*)-1;
 
 	return brk;
 }
 
+#ifndef NT_AMD64
 ulong
 getcallerpc(void *arg)
 {
@@ -531,6 +738,7 @@ getcallerpc(void *arg)
 	}
 	return cpc;
 }
+#endif
 
 /*
  * Return an abitrary millisecond clock time

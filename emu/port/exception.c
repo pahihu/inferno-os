@@ -7,6 +7,8 @@
 #include "kernel.h"
 #include "raise.h"
 
+#define DP if(0){}else print
+
 static int
 ematch(char *pat, char *exp)
 {
@@ -62,7 +64,8 @@ newestring(char *estr)
 	return s;
 }
 
-#define NOPC	0xffffffff
+/* Dis encodes a missing default handler as the signed operand -1. */
+#define NOPC	((uintptr)-1)
 
 #define FRTYPE(f)	((f)->t == nil ? SEXTYPE(f)->reg.TR : (f)->t)
 
@@ -89,8 +92,8 @@ handler(char *estr)
 	Prog *p;
 	Modlink *m, *mr;
 	int str, ne;
-	ulong pc, newpc;
-	long eoff;
+	intptr pc, newpc;
+	intptr eoff;
 	uchar *fp, **eadr;
 	Frame *f;
 	Type *t, *zt;
@@ -99,14 +102,16 @@ handler(char *estr)
 	void *v;
 
 	p = currun();
-	if(*estr == 0 || p == nil)
+	if(*estr == 0 || p == nil){
 		return 0;
+	}
 	str = p->exval == H || D2H(p->exval)->t == &Tstring;
 	m = R.M;
-	if(m->compiled)
-		pc = (ulong)R.PC-(ulong)m->prog;
-	else
+	if(m->compiled){
+		pc = (uintptr)R.PC-(uintptr)m->prog;
+	}else{
 		pc = R.PC-m->prog;
+	}
 	pc--;
 	fp = R.FP;
 
@@ -123,9 +128,10 @@ handler(char *estr)
 						goto found;
 					}
 				}
-				newpc = e->pc;
-				if(newpc != NOPC)
+				if(e->pc != NOPC){
+					newpc = e->pc;
 					goto found;
+				}
 			}
 		}
 		if(!str && fp != R.FP){		/* becomes a string exception in immediate caller */
@@ -140,7 +146,7 @@ handler(char *estr)
 		if(f->mr != nil)
 			m = f->mr;
 		if(m->compiled)
-			pc = (ulong)f->lr-(ulong)m->prog;
+			pc = (uintptr)f->lr-(uintptr)m->prog;
 		else
 			pc = f->lr-m->prog;
 		pc--;
@@ -158,7 +164,7 @@ found:
 		n = 10+1+strlen(name)+1+strlen(estr)+1;
 		p->exstr = realloc(p->exstr, n);
 		if(p->exstr != nil)
-			snprint(p->exstr, n, "%lud %s %s", pc, name, estr);
+			snprint(p->exstr, n, "%zd %s %s", pc, name, estr);
 	}
 
 	/*
@@ -203,7 +209,7 @@ found:
 		*eadr = p->exval;
 	}
 	if(m->compiled)
-		R.PC = (Inst*)((ulong)m->prog+newpc);
+		R.PC = (Inst*)((uintptr)m->prog+newpc);
 	else
 		R.PC = m->prog+newpc;
 	memmove(&p->R, &R, sizeof(R));

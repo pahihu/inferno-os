@@ -137,3 +137,10 @@ void	crtresfree(CRTres*);
 
 #pragma	varargck	type	"B"	mpint*
 #pragma varargck	type	"U" mpint*
+
+/* Bitwise operations used by IPint. */
+void mpor(mpint*, mpint*, mpint*);
+void mpand(mpint*, mpint*, mpint*);
+void mpbic(mpint*, mpint*, mpint*);
+void mpnot(mpint*, mpint*);
+void mpxor(mpint*, mpint*, mpint*);

@@ -1,4 +1,4 @@
-#ifdef __APPLE_CC__	/* look for a better way */
+#if defined(__APPLE_CC__) && !defined(MACOSX_ARM64)	/* look for a better way */
 #include "lib9.h"
 #undef _POSIX_C_SOURCE 
 #undef getwd

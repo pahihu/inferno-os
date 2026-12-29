@@ -4,7 +4,7 @@
 #include "tk.h"
 #include "listb.h"
 
-#define	O(t, e)		((long)(&((t*)0)->e))
+#define	O(t, e)		((int)offsetof(t, e))
 
 /* Layout constants */
 enum {
@@ -716,7 +716,7 @@ tklistbcursel(Tk *tk, char *arg, char **val)
 static char*
 tklistbview(Tk *tk, char *arg, char **val, int nl, int *posn, int max)
 {
-	int top, bot, amount;
+	s32 top, bot, amount;
 	char buf[Tkmaxitem];
 	char *v, *e;
 

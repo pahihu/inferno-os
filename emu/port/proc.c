@@ -37,7 +37,7 @@ Sleep(Rendez *r, int (*f)(void*), void *arg)
 		unlock(&r->l);
 	}else{
 		if(r->p != nil)
-			panic("double sleep pc=0x%lux %s[%lud] %s[%lud] r=0x%lux\n", getcallerpc(&r), r->p->text, r->p->pid, up->text, up->pid, r);
+			panic("double sleep pc=0x%zx %s[%lud] %s[%lud] r=%p\n", getcallerpc(&r), r->p->text, r->p->pid, up->text, up->pid, r);
 
 		r->p = up;
 		unlock(&r->l);
@@ -135,18 +135,20 @@ void
 osleave(void)
 {
 	int r;
+	Proc* p;
+	p = up;
 
-	lock(&up->rlock);
-	r = up->swipend;
-	up->swipend = 0;
-	unlock(&up->rlock);
+	lock(&p->rlock);
+	r = p->swipend;
+	p->swipend = 0;
+	unlock(&p->rlock);
 
-	lock(&up->sysio);
-	up->syscall = 0;
-	unlock(&up->sysio);
+	lock(&p->sysio);
+	p->syscall = 0;
+	unlock(&p->sysio);
 
 	/* Cleared by the signal/note/exception handler */
-	while(up->intwait)
+	while(p->intwait)
 		osyield();
 
 	if(r != 0)

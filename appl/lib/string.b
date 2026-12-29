@@ -1,6 +1,9 @@
 implement String;
 
+include "sys.m";
 include "string.m";
+
+wscl: con "\t\n\v\f\r\u0085\u00A0";
 
 splitl(s: string, cl: string): (string, string)
 {
@@ -40,6 +43,27 @@ take(s: string, cl: string): string
 			return (s[0:j]);
 	}
 	return s;
+}
+
+# Does 's' contain whitespace?
+hasws(s: string): int {
+	return containscl(s, wscl);
+}
+
+# Does 's' contain any characters in class 'cl'?
+containscl(s: string, cl: string): int {
+	for(i := 0; i < len s; i++)
+		if(in(s[i], cl))
+			return 1;
+	return 0;
+}
+
+countcl(s: string, cl: string): int {
+	count := 0;
+	for(i := 0; i < len s; i++)
+		if(in(s[i], cl))
+			count++;
+	return count;
 }
 
 in(c: int, s: string): int
@@ -424,4 +448,172 @@ unquoted(s: string): list of string
 	if(inquote)
 		return unquoted(s + "'");
 	return args;
+}
+
+# Replace up to 'max' instances of 's' with 'with' in 'in'
+replace(in, s, with: string, max: int): string {
+	if(max == 0 || s == "") {
+		# Nothing to replace
+		return in;
+	}
+	if(len in < 1) {
+		# No string given
+		return "";
+	}
+	
+	n := 0;
+	
+	# For each rune 'in' the original string
+	for(r0 := 0; r0 < len in ; r0++) {
+		# Try to build 's'	
+		r1: int;
+		
+		substring:
+		for(r1 = 0; r1 < len s; r1++) {
+			if(in[r0 + r1] == s[r1]) {
+				# Match so far
+				continue substring;
+			} else {
+				# No longer matches
+				break substring;
+			}
+		}
+		
+		# We didn't break the loop, this is a match 
+		# String will be [r0 , r0+len(s))
+		if(r1 >= len s) {
+			left, right: string;
+			
+			# Left side
+			case r0 {
+			0 =>
+				# First rune, no left side
+				left = "";
+			* =>
+				left = in[:r0];
+			}
+			
+			# Right side
+			redge := r0 + len s;
+
+			if(redge == len in - 1)
+				# Last rune
+				right = "";
+			else
+				right = in[redge:];
+			
+			# Insert
+			in = left + with + right;
+			
+			# Skip forward to end of replacement string
+			r0 = r0 + (len with - 1);
+			
+			# Tick counts
+			n++;
+			if(n == max && max > 0) {
+				# We hit max and care about the number of replacements
+				return in;
+			}
+		}
+	}
+	
+	return in;
+}
+
+# Returns >0 if s∈in and ≤0 if s∋in
+contains(in, s: string): int {
+	if(in == "" || s == "") {
+		# Can't do anything
+		return 1;
+	}
+	
+	# For each rune 'in' the original string
+	for(r0 := 0; r0 < len in ; r0++) {
+		# Try to build 's'	
+		r1: int;
+		
+		substring:
+		for(r1 = 0; r1 < len s && r0 + r1 < len in; r1++) {
+			if(in[r0 + r1] == s[r1]) {
+				# Match so far
+				continue substring;
+			} else {
+				# No longer matches
+				break substring;
+			}
+		}
+		
+		# We didn't break the loop, this is a match 
+		# String will be [r0 , r0+len(s))
+		if(r1 >= len s)
+			return 1;
+	}
+	
+	return 0;
+}
+
+# Return whitespace-delimited elements
+fields(s: string): list of string {
+	sys := load Sys Sys->PATH;
+	out: list of string;
+	
+	word := "";
+	for(i := 0; i < len s; i++) {
+		case s[i] {
+		' ' or '	' or '\n' =>
+			if(word != ""){
+				out = append(word, out);
+				word = "";
+			}
+		* =>
+			word += sys->sprint("%c", s[i]);
+		}
+	}
+	if(word != ""){
+		out = append(word, out);
+	}
+	return out;
+}
+
+# Quote and whitespace tokenize input
+# Similar to sh(2) conventions, but permitting double quotes
+qtokenize(s: string): (list of string, string) {
+	out: list of string;
+	quote := 0;
+	word := "";
+
+	for(i := 0; i < len s; i++) {
+		if(quote) {
+			if(s[i] == quote) {
+				if(i+1 >= len s || s[i+1] != quote){
+					quote = 0;
+					continue;
+				}
+				i++;
+			}
+			word[len word] = s[i];
+			continue;
+		}
+
+		case s[i] {
+		'\'' or '\"' =>
+			quote = s[i];
+
+		' ' or '\t' or '\n' =>
+			if(word == nil)
+				continue;
+			out = append(word, out);
+			word = nil;
+
+		* =>
+			word[len word] = s[i];
+		}
+	}
+	if(quote)
+		return (nil, "missing quote");
+
+	if(word != nil)
+		out = append(word, out);
+
+	return (out, nil); 
 }

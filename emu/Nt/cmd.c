@@ -212,7 +212,7 @@ Error:
 int
 oscmdwait(void *v, char *buf, int n)
 {
-	int status;
+	DWORD status;
 	HANDLE proc = (HANDLE)v;
 
 	/* need not worry about being interrupted */
@@ -221,7 +221,7 @@ oscmdwait(void *v, char *buf, int n)
 	if(!GetExitCodeProcess(proc, &status))
 		status = 1;
 	if(status)
-		n = snprint(buf, n, "0 0 0 0 'status %d'", status);
+		n = snprint(buf, n, "0 0 0 0 'status %d'", (int)status);
 	else
 		n = snprint(buf, n, "0 0 0 0 ''");
 	return n;

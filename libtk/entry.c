@@ -18,7 +18,7 @@
 	+see
 */
 
-#define	O(t, e)		((long)(&((t*)0)->e))
+#define	O(t, e)		((int)offsetof(t, e))
 
 #define CNTL(c) ((c)&0x1f)
 #define DEL 0x7f
@@ -742,7 +742,7 @@ tkentryget(Tk *tk, char *arg, char **val)
 	}
 	free(buf);
 	if(last <= first || tke->textlen == 0 || first == tke->textlen)
-		return tkvalue(val, "%S", L"");
+		return tkvalue(val, "%s", "");
 	return tkvalue(val, "%.*S", last-first, tke->text+first);
 }
 

@@ -3,6 +3,10 @@
 #include "interp.h"
 #include "error.h"
 
+#if defined(LINUX_AMD64) || defined(LINUX_ARM64) || defined(MACOSX_ARM64)
+#include "sys/mman.h"
+#endif
+
 enum
 {
 	MAXPOOL		= 4
@@ -20,19 +24,19 @@ struct Pool
 {
 	char*	name;
 	int	pnum;
-	ulong	maxsize;
+	uintptr	maxsize;
 	int	quanta;
 	int	chunk;
 	int	monitor;
-	ulong	ressize;	/* restricted size */
-	ulong	cursize;
-	ulong	arenasize;
-	ulong	hw;
+	uintptr	ressize;	/* restricted size */
+	uintptr	cursize;
+	uintptr	arenasize;
+	uintptr	hw;
 	Lock	l;
 	Bhdr*	root;
 	Bhdr*	chain;
-	ulong	nalloc;
-	ulong	nfree;
+	uintptr	nalloc;
+	uintptr	nfree;
 	int	nbrk;
 	int	lastfree;
 	void	(*move)(void*, void*);
@@ -40,6 +44,14 @@ struct Pool
 
 void*	initbrk(ulong);
 
+/* keep the quanta above the size of 5 pointers and 2 longs else the next block
+	will be getting overwritten by the header -- starts a corruption hunt
+	when pointer size = 8 bytes, then 63 = 2^q -1
+		for 4 bytes, 31
+	TODO make this a macro?
+	for allocpc and reallocpc, 2 * 8 = 16 bytes get added
+	so, minimum size = 2*4 + 2*8 + 5*8 = 64, using 127 to satisfy 2^q -1
+ */
 struct
 {
 	int	n;
@@ -48,9 +60,9 @@ struct
 } table = {
 	3,
 	{
-		{ "main",  0, 	32*1024*1024, 31,  512*1024, 0, 31*1024*1024 },
-		{ "heap",  1, 	32*1024*1024, 31,  512*1024, 0, 31*1024*1024 },
-		{ "image", 2,   64*1024*1024+256, 31, 4*1024*1024, 1, 63*1024*1024 },
+		{ "main",  0, 	32*1024*1024, 127,  512*1024, 0, 31*1024*1024 },
+		{ "heap",  1, 	32*1024*1024, 127,  512*1024, 0, 31*1024*1024 },
+		{ "image", 2,   64*1024*1024+256, 127, 4*1024*1024, 1, 63*1024*1024 },
 	}
 };
 
@@ -60,36 +72,19 @@ Pool*	imagmem = &table.pool[2];
 
 static void _auditmemloc(char *, void *);
 void (*auditmemloc)(char *, void *) = _auditmemloc;
-static void _poolfault(void *, char *, ulong);
-void (*poolfault)(void *, char *, ulong) = _poolfault;
-
-/*	non tracing
- *
-enum {
-	Npadlong	= 0,
-	MallocOffset = 0,
-	ReallocOffset = 0
-};
- *
- */
-
-/* tracing */
-enum {
-	Npadlong	= 2,
-	MallocOffset = 0,
-	ReallocOffset = 1
-};
+static void _poolfault(void *, char *, uintptr);
+void (*poolfault)(void *, char *, uintptr) = _poolfault;
 
 enum {
 	Monitor = 1
 };
 
-void	(*memmonitor)(int, ulong, ulong, ulong) = nil;
+Memmonitor *memmonitor = nil;
 #define	MM(v,pc,base,size)	if(!Monitor || memmonitor==nil){} else memmonitor((v),(pc),(base),(size))
 
 #define CKLEAK	0
 int	ckleak;
-#define	ML(v, sz, pc)	if(CKLEAK && ckleak && v){ if(sz) fprint(2, "%lux %lux %lux\n", (ulong)v, (ulong)sz, (ulong)pc); else fprint(2, "%lux\n", (ulong)v); }
+#define	ML(v, sz, pc)	if(CKLEAK && ckleak && v){ if(sz) fprint(2, "%zx %lux %zx\n", (uintptr)v, (ulong)sz, (uintptr)pc); else fprint(2, "%zx\n", (uintptr)v); }
 
 int
 memusehigh(void)
@@ -279,11 +274,11 @@ pooladd(Pool *p, Bhdr *q)
 }
 
 static void*
-dopoolalloc(Pool *p, ulong asize, ulong pc)
+dopoolalloc(Pool *p, uintptr asize, uintptr pc)
 {
 	Bhdr *q, *t;
-	int alloc, ldr, ns, frag;
-	int osize, size;
+	intptr alloc, ldr, ns, frag;
+	intptr osize, size;
 
 	if(asize >= 1024*1024*1024)	/* for sanity and to avoid overflow */
 		return nil;
@@ -306,7 +301,7 @@ dopoolalloc(Pool *p, ulong asize, ulong pc)
 				p->hw = p->cursize;
 			unlock(&p->l);
 			if(p->monitor)
-				MM(p->pnum, pc, (ulong)B2D(t), size);
+				MM(p->pnum, pc, B2D(t), size);
 			return B2D(t);
 		}
 		if(size < t->size) {
@@ -326,7 +321,7 @@ dopoolalloc(Pool *p, ulong asize, ulong pc)
 				p->hw = p->cursize;
 			unlock(&p->l);
 			if(p->monitor)
-				MM(p->pnum, pc, (ulong)B2D(q), size);
+				MM(p->pnum, pc, B2D(q), size);
 			return B2D(q);
 		}
 		/* Split */
@@ -342,7 +337,7 @@ dopoolalloc(Pool *p, ulong asize, ulong pc)
 			p->hw = p->cursize;
 		unlock(&p->l);
 		if(p->monitor)
-			MM(p->pnum, pc, (ulong)B2D(q), size);
+			MM(p->pnum, pc, B2D(q), size);
 		return B2D(q);
 	}
 
@@ -364,8 +359,10 @@ dopoolalloc(Pool *p, ulong asize, ulong pc)
 			}
 
 			unlock(&p->l);
-			print("arena %s too large: size %d cursize %lud arenasize %lud maxsize %lud\n",
-			 p->name, size, p->cursize, p->arenasize, p->maxsize);
+			print("arena %s too large: size %zd maxsize %zud ressize %zud"
+				" cursize %zud arenasize %zud\n",
+				 p->name, size, p->maxsize, p->ressize,
+				 p->cursize, p->arenasize);
 			return nil;
 		}
 		alloc = ns+ldr+ldr;
@@ -373,7 +370,13 @@ dopoolalloc(Pool *p, ulong asize, ulong pc)
 	}
 
 	p->nbrk++;
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64)
+	t = (Bhdr *) mmap(0, alloc, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
+#elif defined(LINUX_AMD64)
+	t = (Bhdr *) mmap(0, alloc, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+#else
 	t = (Bhdr *)sbrk(alloc);
+#endif
 	if(t == (void*)-1) {
 		p->nbrk--;
 		unlock(&p->l);
@@ -382,18 +385,17 @@ dopoolalloc(Pool *p, ulong asize, ulong pc)
 #ifdef __NetBSD__
 	/* Align allocations to 16 bytes */
 	{
-		const size_t off = __builtin_offsetof(struct Bhdr, u.data)
-					+ Npadlong*sizeof(ulong);
+		const size_t off = __builtin_offsetof(struct Bhdr, u.data);
 		struct assert_align {
 			unsigned int align_ok : (off % 8 == 0) ? 1 : -1;
 		};
 
-		const ulong align = (off - 1) % 16;
-		t = (Bhdr *)(((ulong)t + align) & ~align);
+		const uintptr align = (off - 1) % 16;
+		t = (Bhdr *)(((uintptr)t + align) & ~align);
 	}
 #else
 	/* Double alignment */
-	t = (Bhdr *)(((ulong)t + 7) & ~7);
+	t = (Bhdr *)(((uintptr)t + 7) & ~7);
 #endif
 	if(p->chain != nil && (char*)t-(char*)B2LIMIT(p->chain)-ldr == 0){
 		/* can merge chains */
@@ -438,12 +440,12 @@ dopoolalloc(Pool *p, ulong asize, ulong pc)
 		p->hw = p->cursize;
 	unlock(&p->l);
 	if(p->monitor)
-		MM(p->pnum, pc, (ulong)B2D(t), size);
+		MM(p->pnum, pc, B2D(t), size);
 	return B2D(t);
 }
 
 void *
-poolalloc(Pool *p, ulong asize)
+poolalloc(Pool *p, uintptr asize)
 {
 	Prog *prog;
 
@@ -460,7 +462,7 @@ poolfree(Pool *p, void *v)
 
 	D2B(b, v);
 	if(p->monitor)
-		MM(p->pnum|(1<<8), getcallerpc(&p), (ulong)v, b->size);
+		MM(p->pnum|(1<<8), getcallerpc(&p), v, b->size);
 
 	lock(&p->l);
 	p->nfree++;
@@ -490,11 +492,11 @@ poolfree(Pool *p, void *v)
 }
 
 void *
-poolrealloc(Pool *p, void *v, ulong size)
+poolrealloc(Pool *p, void *v, uintptr size)
 {
 	Bhdr *b;
 	void *nv;
-	int osize;
+	intptr osize;
 
 	if(size >= 1024*1024*1024)	/* for sanity and to avoid overflow */
 		return nil;
@@ -519,11 +521,11 @@ poolrealloc(Pool *p, void *v, ulong size)
 	return nv;
 }
 
-ulong
+uintptr
 poolmsize(Pool *p, void *v)
 {
 	Bhdr *b;
-	ulong size;
+	uintptr size;
 
 	if(v == nil)
 		return 0;
@@ -534,11 +536,11 @@ poolmsize(Pool *p, void *v)
 	return size;
 }
 
-static ulong
+static uintptr
 poolmax(Pool *p)
 {
 	Bhdr *t;
-	ulong size;
+	uintptr size;
 
 	lock(&p->l);
 	size = p->maxsize - p->cursize;
@@ -555,11 +557,11 @@ poolmax(Pool *p)
 	return size;
 }
 
-ulong
+uintptr
 poolmaxsize(void)
 {
 	int i;
-	ulong total;
+	uintptr total;
 
 	total = 0;
 	for(i = 0; i < nelem(table.pool); i++)
@@ -568,7 +570,7 @@ poolmaxsize(void)
 }
 
 int
-poolread(char *va, int count, ulong offset)
+poolread(char *va, int count, uintptr offset)
 {
 	Pool *p;
 	int n, i, signed_off;
@@ -577,7 +579,7 @@ poolread(char *va, int count, ulong offset)
 	signed_off = offset;
 	for(i = 0; i < table.n; i++) {
 		p = &table.pool[i];
-		n += snprint(va+n, count-n, "%11lud %11lud %11lud %11lud %11lud %11d %11lud %s\n",
+		n += snprint(va+n, count-n, "%11zud %11zud %11zud %11zud %11zud %11d %11zud %s\n",
 			p->cursize,
 			p->maxsize,
 			p->hw,
@@ -602,7 +604,7 @@ poolread(char *va, int count, ulong offset)
 }
 
 void*
-smalloc(size_t size)
+smalloc(uintptr size)
 {
 	void *v;
 
@@ -611,7 +613,7 @@ smalloc(size_t size)
 		if(v != nil)
 			break;
 		if(0)
-			print("smalloc waiting from %lux\n", getcallerpc(&size));
+			print("smalloc waiting from %zx\n", getcallerpc(&size));
 		osenter();
 		osmillisleep(100);
 		osleave();
@@ -621,166 +623,156 @@ smalloc(size_t size)
 	return v;
 }
 
+
+/* this function signature is tied to the system's libc.h */
 void*
+#ifdef _WIN64
 kmalloc(size_t size)
+#else
+kmalloc(ulong size)
+#endif
 {
 	void *v;
 
-	v = dopoolalloc(mainmem, size+Npadlong*sizeof(ulong), getcallerpc(&size));
+	v = poolalloc(mainmem, size);
 	if(v != nil){
 		ML(v, size, getcallerpc(&size));
-		if(Npadlong){
-			v = (ulong*)v+Npadlong;
-			setmalloctag(v, getcallerpc(&size));
-			setrealloctag(v, 0);
-		}
+		setmalloctag(v, getcallerpc(&size));
+		setrealloctag(v, 0);
 		memset(v, 0, size);
-		MM(0, getcallerpc(&size), (ulong)v, size);
-	}
-	return v;
-}
-
-
-
-void*
-malloc(size_t size)
-{
-	void *v;
-
-	v = poolalloc(mainmem, size+Npadlong*sizeof(ulong));
-	if(v != nil){
-		ML(v, size, getcallerpc(&size));
-		if(Npadlong){
-			v = (ulong*)v+Npadlong;
-			setmalloctag(v, getcallerpc(&size));
-			setrealloctag(v, 0);
-		}
-		memset(v, 0, size);
-		MM(0, getcallerpc(&size), (ulong)v, size);
+		MM(0, getcallerpc(&size), v, size);
 	} else 
-		print("malloc failed from %lux\n", getcallerpc(&size));
+		print("malloc failed from %zx\n", getcallerpc(&size));
 	return v;
 }
 
+/* this function signature is tied to the system's libc.h */
 void*
+#ifdef _WIN64
+mallocz(size_t size, int clr)
+#else
 mallocz(ulong size, int clr)
+#endif
 {
 	void *v;
 
-	v = poolalloc(mainmem, size+Npadlong*sizeof(ulong));
+	v = poolalloc(mainmem, size);
 	if(v != nil){
 		ML(v, size, getcallerpc(&size));
-		if(Npadlong){
-			v = (ulong*)v+Npadlong;
-			setmalloctag(v, getcallerpc(&size));
-			setrealloctag(v, 0);
-		}
+		setmalloctag(v, getcallerpc(&size));
+		setrealloctag(v, 0);
 		if(clr)
 			memset(v, 0, size);
-		MM(0, getcallerpc(&size), (ulong)v, size);
+		MM(0, getcallerpc(&size), v, size);
 	} else 
-		print("mallocz failed from %lux\n", getcallerpc(&size));
+		print("mallocz failed from %zx\n", getcallerpc(&size));
 	return v;
 }
 
 void
-free(void *v)
+kfree(void *v)
 {
 	Bhdr *b;
 
 	if(v != nil) {
-		if(Npadlong)
-			v = (ulong*)v-Npadlong;
 		D2B(b, v);
 		ML(v, 0, 0);
-		MM(1<<8|0, getcallerpc(&v), (ulong)((ulong*)v+Npadlong), b->size);
+		MM(1<<8|0, getcallerpc(&v), (uintptr*)v, b->size);
 		poolfree(mainmem, v);
 	}
 }
 
+/* this function signature is tied to the system's libc.h */
 void*
-realloc(void *v, size_t size)
+#ifdef _WIN64
+krealloc(void *v, size_t size)
+#else
+krealloc(void *v, ulong size)
+#endif
 {
 	void *nv;
 
 	if(size == 0)
 		return malloc(size);	/* temporary change until realloc calls can be checked */
-	if(v != nil)
-		v = (ulong*)v-Npadlong;
-	if(Npadlong!=0 && size!=0)
-		size += Npadlong*sizeof(ulong);
 	nv = poolrealloc(mainmem, v, size);
 	ML(v, 0, 0);
 	ML(nv, size, getcallerpc(&v));
 	if(nv != nil) {
-		nv = (ulong*)nv+Npadlong;
 		setrealloctag(nv, getcallerpc(&v));
 		if(v == nil)
 			setmalloctag(v, getcallerpc(&v));
 	} else 
-		print("realloc failed from %lux\n", getcallerpc(&v));
+		print("realloc failed from %zx\n", getcallerpc(&v));
 	return nv;
 }
 
 void
-setmalloctag(void *v, ulong pc)
+setmalloctag(void *v, uintptr pc)
 {
-	ulong *u;
+	Bhdr *b;
 
-	USED(v);
-	USED(pc);
-	if(Npadlong <= MallocOffset || v == nil)
-		return;
-	u = v;
-	u[-Npadlong+MallocOffset] = pc;
+	if(v != nil){
+		D2B(b, v);
+		b->allocpc = pc;
+	}
 }
 
-ulong
+uintptr
 getmalloctag(void *v)
 {
-	USED(v);
-	if(Npadlong <= MallocOffset)
-		return ~0;
-	return ((ulong*)v)[-Npadlong+MallocOffset];
+	Bhdr *b;
+
+	if(v == nil)
+		abort();
+	D2B(b, v);
+	return b->allocpc;
 }
 
 void
-setrealloctag(void *v, ulong pc)
+setrealloctag(void *v, uintptr pc)
 {
-	ulong *u;
+	Bhdr *b;
 
-	USED(v);
-	USED(pc);
-	if(Npadlong <= ReallocOffset || v == nil)
-		return;
-	u = v;
-	u[-Npadlong+ReallocOffset] = pc;
+	if(v != nil){
+		D2B(b, v);
+		b->reallocpc = pc;
+	}
 }
 
-ulong
+uintptr
 getrealloctag(void *v)
 {
-	USED(v);
-	if(Npadlong <= ReallocOffset)
-		return ((ulong*)v)[-Npadlong+ReallocOffset];
-	return ~0;
+	Bhdr *b;
+
+	if(v == nil)
+		abort();
+	D2B(b, v);
+	return b->reallocpc;
 }
 
+#ifdef _WIN64
+usize
+#else
 ulong
+#endif
 msize(void *v)
 {
 	if(v == nil)
 		return 0;
-	return poolmsize(mainmem, (ulong*)v-Npadlong)-Npadlong*sizeof(ulong);
+	return poolmsize(mainmem, v);
 }
 
+/* this function signature is tied to the system's libc.h */
 void*
-calloc(size_t n, size_t szelem)
+#ifdef _WIN64
+kcalloc(size_t n, size_t szelem)
+#else
+kcalloc(ulong n, ulong szelem)
+#endif
 {
 	return malloc(n*szelem);
 }
 
-/*
 void
 pooldump(Pool *p)
 {
@@ -794,17 +786,17 @@ pooldump(Pool *p)
 	limit = B2LIMIT(b);
 
 	while(base != nil) {
-		print("\tbase #%.8lux ptr #%.8lux", base, ptr);
+		print("\tbase #%.8p ptr #%.8p", base, ptr);
 		if(ptr->magic == MAGIC_A || ptr->magic == MAGIC_I)
-			print("\tA%.5d\n", ptr->size);
+			print("\tA%.5d pc 0x%zx\n", ptr->size, getmalloctag(ptr));
 		else if(ptr->magic == MAGIC_E)
-			print("\tE\tL#%.8lux\tS#%.8lux\n", ptr->clink, ptr->csize);
+			print("\tE\tL#%.8p\tS#%.8lx\n", ptr->clink, ptr->csize);
 		else
-			print("\tF%.5d\tL#%.8lux\tR#%.8lux\tF#%.8lux\tP#%.8lux\tT#%.8lux\n",
+			print("\tF%.5d\tL#%.8p\tR#%.8p\tF#%.8p\tP#%.8p\tT#%.8p\n",
 				ptr->size, ptr->left, ptr->right, ptr->fwd, ptr->prev, ptr->parent);
 		ptr = B2NB(ptr);
 		if(ptr >= limit) {
-			print("link to #%.8lux\n", base->clink);
+			print("link to #%.8p\n", base->clink);
 			base = base->clink;
 			if(base == nil)
 				break;
@@ -813,7 +805,6 @@ pooldump(Pool *p)
 		}
 	}
 }
-*/
 
 void
 poolsetcompact(Pool *p, void (*move)(void*, void*))
@@ -874,14 +865,14 @@ poolcompact(Pool *pool)
 }
 
 static void
-_poolfault(void *v, char *msg, ulong c)
+_poolfault(void *v, char *msg, uintptr c)
 {
 	auditmemloc(msg, v);
-	panic("%s %lux (from %lux/%lux)", msg, v, getcallerpc(&v), c);
+	panic("%s %p (from %zx/%zx)", msg, v, getcallerpc(&v), c);
 }
 
 static void
-dumpvl(char *msg, ulong *v, int n)
+dumpvl(char *msg, uintptr *v, int n)
 {
 	int i, l;
 
@@ -891,7 +882,7 @@ dumpvl(char *msg, ulong *v, int n)
 			print("\n");
 			l = print("    %p: ", v);
 		}
-		l += print(" %lux", *v++);
+		l += print(" %zx", *v++);
 	}
 	print("\n");
 }
@@ -899,9 +890,9 @@ dumpvl(char *msg, ulong *v, int n)
 static void
 corrupted(char *str, char *msg, Pool *p, Bhdr *b, void *v)
 {
-	print("%s(%p): pool %s CORRUPT: %s at %p'%lud(magic=%lux)\n",
+	print("%s(%p): pool %s CORRUPT: %s at %p'%ud(magic=%ux)\n",
 		str, v, p->name, msg, b, b->size, b->magic);
-	dumpvl("bad Bhdr", (ulong *)((ulong)b & ~3)-4, 10);
+	dumpvl("bad Bhdr", (uintptr *)((uintptr)b & ~3)-4, 10);
 }
 
 static void
@@ -981,7 +972,7 @@ badchunk:
 			print(" is %s '%lux\n", fmsg, fsz);
 		else
 			print(" in %s at %p'%lux\n", fmsg, fb, fsz);
-		dumpvl("area", (ulong *)((ulong)v & ~3)-4, 20);
+		dumpvl("area", (uintptr *)((uintptr)v & ~3)-4, 20);
 	}
 }
 

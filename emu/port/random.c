@@ -43,8 +43,8 @@ rbnotempty(void *v)
 /*
  *  spin counting up
  */
-static void
-genrandom(void *v)
+void
+rgenrandom(void *v)
 {
 	USED(v);
 	oslopri();
@@ -113,7 +113,7 @@ randomread(void *xp, ulong n)
 
 	p = xp;
 
-if(0)print("A%ld.%d.%lux|", n, rb.target, getcallerpc(&xp));
+if(0)print("A%ld.%d.%zx|", n, rb.target, getcallerpc(&xp));
 	if(waserror()){
 		qunlock(&rb.l);
 		nexterror();
@@ -122,7 +122,7 @@ if(0)print("A%ld.%d.%lux|", n, rb.target, getcallerpc(&xp));
 	qlock(&rb.l);
 	if(!rb.kprocstarted){
 		rb.kprocstarted = 1;
-		kproc("genrand", genrandom, 0, 0);
+		kproc("genrand", rgenrandom, 0, 0);
 		kproc("randomclock", randomclock, 0, 0);
 	}
 

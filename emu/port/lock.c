@@ -2,6 +2,8 @@
 #include	"fns.h"
 #include	"error.h"
 
+extern void	(*coherence)(void);
+
 void
 lock(Lock *l)
 {
@@ -34,8 +36,12 @@ canlock(Lock *l)
 void
 unlock(Lock *l)
 {
+	#if defined(LINUX_ARM64) || defined(LINUX_AMD64) || defined(MACOSX_ARM64)
+	__atomic_store_n(&l->val, 0, __ATOMIC_RELEASE);
+#else
 	coherence();
 	l->val = 0;
+#endif
 }
 
 void

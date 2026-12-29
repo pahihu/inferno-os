@@ -1,6 +1,27 @@
+/* Hybrid compiler keeps native code separate from Dis text. */
+#if defined(MACOSX_ARM64) || defined(LINUX_ARM64) || defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+#define HOSTED_HYBRID_JIT 1
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+#define HOSTJIT_ARCH "AMD64"
+#else
+#define HOSTJIT_ARCH "ARM64"
+#endif
+#endif
+
 typedef uchar		BYTE;		/* 8  bits */
-typedef int		WORD;		/* 32 bits */
-typedef unsigned int	UWORD;		/* 32 bits */
+/* moved the WORD and UWORD to 9front/amd64/include/u.h
+	with the goal of making it architecture specific */
+#ifdef _WIN64
+typedef vlong		WORD;		/* 64 bits (LLP64) */
+typedef uvlong		UWORD;		/* 64 bits (LLP64) */
+typedef vlong		INT;		/* 64 bits (matches LP64 long) */
+typedef uvlong		UINT;		/* 64 bits (matches LP64 unsigned long) */
+#else
+typedef long		WORD;		/* 64 bits */
+typedef unsigned long	UWORD;		/* 64 bits */
+typedef long		INT;		/* TODO should be 32 bits */
+typedef unsigned long	UINT;		/* TODO should be 32 bits */
+#endif
 typedef vlong		LONG;		/* 64 bits */
 typedef uvlong		ULONG;		/* 64 bits */
 typedef double		REAL;		/* 64 double IEEE754 */
@@ -29,7 +50,7 @@ enum
 
 	/* STRUCTALIGN is the unit to which the compiler aligns structs. */
 	/* It really should be defined somewhere else */
-	STRUCTALIGN = sizeof(int)	/* must be >=2 because of Strings */
+	STRUCTALIGN = sizeof(intptr)	/* must be >=2 because of Strings */
 };
 
 enum
@@ -88,10 +109,10 @@ union Stkext
 {
 	uchar	stack[1];
 	struct {
-		Type*	TR;
-		uchar*	SP;
-		uchar*	TS;
-		uchar*	EX;
+		Type*	TR;	/* type register */
+		uchar*	SP;	/* nil or prior stack extent's pointer to next available space */
+		uchar*	TS;	/* nil or prior stack extent's pointer to the last space */
+		uchar*	EX;	/* nil or pointer to prior Stackext */
 		union {
 			uchar	fu[1];
 			Frame	fr[1];
@@ -137,8 +158,8 @@ struct Progq
 	
 struct String
 {
-	int	len;		/* string length */
-	int	max;		/* maximum length in representation */
+	WORD	len;		/* string length */
+	WORD	max;		/* maximum length in representation */
 	char*	tmp;
 	union {
 	#define	Sascii	data.ascii
@@ -191,22 +212,24 @@ struct Altc
 
 struct Alt
 {
-	int	nsend;
-	int	nrecv;
+	intptr	nsend;
+	intptr	nrecv;
 	Altc	ac[1];
 };
 
 struct Type
 {
-	int	ref;
+	WORD	ref;
 	void	(*free)(Heap*, int);
 	void	(*mark)(Type*, void*);
-	int	size;
+	WORD	size;
 	int	np;
 	void*	destroy;
 	void*	initialize;
 	uchar	map[STRUCTALIGN];
 };
+
+enum { HostJitChainMax = 16 };
 
 struct REG
 {
@@ -225,6 +248,13 @@ struct REG
 	WORD		t;		/* Middle temporary */
 	WORD		st;		/* Source temporary */
 	WORD		dt;		/* Destination temporary */
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	int		jitprefix;	/* transferring entry's prefix count; live only until terminal */
+	int		jitlinkremaining, jitlinkindex; /* bounded native successor scratch */
+	int		jitlinkcount, jitlinklimit;
+	int		jitlinktrace[HostJitChainMax-1];
+	WORD		jitlinkmp; /* validated module data bound */
+#endif
 };
 
 struct Progs
@@ -285,24 +315,36 @@ struct Module
 	char*	name;	/* Implements type */
 	char*	path;		/* File module loaded from */
 	Module*	link;		/* Links */
-	Link*	ext;		/* External dynamic links */
-	Import**	ldt;	/* Internal linkage descriptor tables */
+	Link*	ext;		/* External dynamic links, 
+				   list of functions exported by this module */
+	Import**	ldt;	/* Internal linkage descriptor tables,
+				   lists of functions imported by the current 
+				   module by module */
 	Handler*	htab;	/* Exception handler table */
-	ulong*	pctab;	/* dis pc to code pc when compiled */
+	uintptr*	pctab;	/* dis pc to code pc when compiled */
 	void*	dlm;		/* dynamic C module */
+#ifdef HOSTED_HYBRID_JIT
+	void*	jit;	/* immutable native leaf blocks, Dis text retained */
+#endif
 };
 
 struct Modl
 {
 	Linkpc	u;		/* PC of Dynamic link */
 	Type*	frame;		/* Frame type for this entry */
+	char	*name;		/* name from the Link structure for
+					debugging info. could end
+					up being a dangling pointer
+					if destroylinks() takes 
+					down the underlying Link
+					structure? */
 };
 
 struct Modlink
 {
 	uchar*	MP;		/* Module data for this instance */
 	Module*	m;		/* The real module */
-	int	compiled;	/* Compiled into native assembler */
+	WORD	compiled;	/* Compiled into native assembler */
 	Inst*	prog;		/* text segment */
 	Type**	type;		/* Type descriptors */
 	uchar*	data;		/* for dynamic C modules */
@@ -313,7 +355,7 @@ struct Modlink
 /* must be a multiple of 8 bytes */
 struct Heap
 {
-	int	color;		/* Allocation color */
+	WORD	color;		/* Allocation color */
 	ulong	ref;
 	Type*	t;
 	ulong	hprof;	/* heap profiling */
@@ -335,15 +377,15 @@ struct Import
 struct Except
 {
 	char*	s;
-	ulong	pc;
+	uintptr	pc;
 };
 
 struct Handler
 {
-	ulong	pc1;
-	ulong	pc2;
-	ulong	eoff;
-	ulong	ne;
+	uintptr	pc1;
+	uintptr	pc2;
+	uintptr	eoff;
+	uintptr	ne;
 	Type*	t;
 	Except*	etab;
 };
@@ -384,6 +426,7 @@ extern	int	gccolor;
 extern	int	minvalid;
 
 extern	int		Dconv(Fmt*);
+extern char* disopname(int);
 extern	void		acquire(void);
 extern	void		addrun(Prog*);
 extern	void		altdone(Alt*, Prog*, Channel*, int);
@@ -395,6 +438,59 @@ extern	void*		checktype(void*, Type*, char*, int);
 extern	void		cmovw(void*, void*);
 extern	Channel*	cnewc(Type*, void (*)(void), int);
 extern	int		compile(Module*, int, Modlink*);
+/* AMD64 terminal helper result, distinct from branch and guard results. */
+enum { JitTransferred = 3, JitDirectTransferred = 4, JitLinkDeferred = 5 };
+enum { HostJitBlockMax = 16 };
+#ifdef HOSTED_HYBRID_JIT
+typedef struct HostJitExit HostJitExit;
+struct HostJitExit {
+	Inst *pc;       /* next Dis PC for an ordinary block */
+	int transferred; /* terminal owns PC and scheduler state */
+	int snapshot;   /* RET may have reclaimed the source module */
+	int guardfailed; /* return only the completed prefix */
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	int linked;     /* first block length if a second native block ran */
+	Inst *linkpc;   /* start of first successor, in the same live module */
+	int nlinks;
+	struct { Inst *pc; int n; } links[HostJitChainMax-1];
+#endif
+	uchar ops[HostJitBlockMax]; /* source opcode snapshot for RET */
+};
+extern int hostjitinit(void);
+extern int hostjitcompile(Module*);
+extern int hostjitrun(Module*, int, int, HostJitExit*);
+extern void hostjitfree(Module*);
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Combined native dispatch never retains executable or module pointers
+ * across an instruction helper. Last addresses are diagnostic values only. */
+typedef struct HostJitChainExit HostJitChainExit;
+struct HostJitChainExit {
+	uintptr pc, base;
+	int op;
+	int dis; /* next PC is validated and must be dispatched in Dis */
+};
+typedef struct HostJitChainStats HostJitChainStats;
+struct HostJitChainStats {
+	uvlong runs, links, frame, mframe, call, mcall, ret;
+};
+typedef void (*HostJitProfile)(Inst*, uchar*, int, int, int);
+extern int hostjitchainmode;
+extern int hostjitchain(Module*, int, HostJitChainExit*, HostJitProfile);
+extern const HostJitChainStats *hostjitchainstats(void);
+extern uvlong hostjitlinks(void);
+extern uvlong hostjitretlinks(void);
+extern uvlong hostjitmultiruns(void);
+extern int hostjitmultimax(void);
+extern uvlong hostjittransferlinks(void);
+extern uintptr __attribute__((ms_abi)) hostjitmovp(WORD**, WORD**);
+extern uintptr __attribute__((ms_abi)) hostjitframe(WORD*, void**);
+extern uintptr __attribute__((ms_abi)) hostjitmframe(Modlink**, void**, WORD*, WORD);
+extern uintptr __attribute__((ms_abi)) hostjitcall(void**, Inst**);
+extern uintptr __attribute__((ms_abi)) hostjitmcall(void**, Modlink**, WORD*, WORD);
+extern uintptr __attribute__((ms_abi)) hostjitret(void);
+extern void hostjitretreport(void);
+#endif
+#endif
 extern	void		cqadd(Progq**, Prog*);
 extern	void		cqdel(Progq**);
 extern	void		cqdelp(Progq**, Prog*);
@@ -479,7 +575,7 @@ extern	Heap*		nheap(int);
 extern	void		noptrs(Type*, void*);
 extern	int		nprog(void);
 extern	void		opinit(void);
-extern	Module*		parsemod(char*, uchar*, ulong, Dir*);
+extern	Module*		parsemod(char*, uchar*, u32, Dir*);
 extern	Module*		parsedmod(char*, int, ulong, Qid);
 extern	void		prefabmodinit(void);
 extern	Prog*		progn(int);
@@ -496,7 +592,6 @@ extern	void		retstr(char*, String**);
 extern	void		rungc(Prog*);
 extern	void		runtime(Module*, Link*, char*, int, void(*)(void*), Type*);
 extern	void		safemem(void*, Type*, void (*)(void*));
-extern	int		segflush(void *, ulong);
 extern	void		isend(void);
 extern	void	setdbreg(uchar*);
 extern	uchar*	setdbloc(uchar*);
@@ -528,13 +623,13 @@ extern	int		runeslen(Rune*, int);
 extern	String*		c2string(char*, int);
 extern	char*		string2c(String*);
 extern	List*		cons(ulong, List**);
-extern	String*		slicer(ulong, ulong, String*);
+extern	String*		slicer(u32, u32, String*);
 extern	String*		addstring(String*, String*, int);
 extern	int		brpatch(Inst*, Module*);
 extern	void		readimagemodinit(void);
 
-#define	O(t,e)		((long)(&((t*)0)->e))
-#define	OA(t,e)		((long)(((t*)0)->e))
+#define	O(t,e)		((intptr)(&((t*)0)->e))
+#define	OA(t,e)		((intptr)(((t*)0)->e))
 
 #pragma	varargck	type	"D"	Inst*
 #pragma varargck argpos errorf 1

@@ -12,7 +12,11 @@ enum
 	Qevent,
 	Qprof,
 	Qheap,
-	Qgc
+	Qgc,
+	Qstate64,
+	Qsum64,
+	Qevent64,
+	Qprof64
 };
 
 static
@@ -26,6 +30,10 @@ Dirtab memdir[] =
 	"memprof",	{Qprof},	0,			0444,
 	"memheap",	{Qheap},	0,			0444,
 	"memgc",		{Qgc},	0,			0444,
+	"memstate64",	{Qstate64},	0,		0444,
+	"memsum64",	{Qsum64},	0,		0444,
+	"memevent64",	{Qevent64},	0,		0444,
+	"memprof64",	{Qprof64},	0,		0444,
 };
 
 enum
@@ -48,8 +56,8 @@ enum
 typedef struct Pstate Pstate;
 struct Pstate
 {
-	ulong	base;
-	ulong	size;
+	uintptr	base;
+	uintptr	size;
 };
 
 static struct
@@ -68,9 +76,9 @@ typedef struct Pevent Pevent;
 struct Pevent
 {
 	int	pool;
-	ulong	pc;
-	ulong	base;
-	ulong	size;
+	uintptr	pc;
+	uintptr	base;
+	uintptr	size;
 };
 
 static struct
@@ -95,10 +103,10 @@ typedef struct Pbucket Pbucket;
 
 struct Pbucket
 {
-	ulong	val;
+	uintptr	val;
 	ulong	pool;
-	ulong	count;
-	ulong	size;
+	uvlong	count;
+	uvlong	size;
 	Pbucket*	next;
 };
 
@@ -113,7 +121,6 @@ static struct {
 	ulong	lost;
 } memprof;
 
-extern	void	(*memmonitor)(int, ulong, ulong, ulong);
 extern	ulong	gcnruns;
 extern	ulong	gcsweeps;
 extern	ulong	gcbroken;
@@ -138,7 +145,7 @@ mprofreset(void)
 }
 
 static void
-mprofmonitor(int pool, ulong pc, ulong base, ulong size)
+mprofmonitor(int pool, uintptr pc, void *base, uintptr size)
 {
 	Pbucket **h0, **h, *p;
 
@@ -173,13 +180,14 @@ mprofmonitor(int pool, ulong pc, ulong base, ulong size)
 }
 
 static void
-_memmonitor(int pool, ulong pc, ulong base, ulong size)
+_memmonitor(int pool, uintptr pc, void *base, uintptr size)
 {
 	Pevent e;
+	int wake;
 
 	e.pool = pool;
 	e.pc = pc;
-	e.base = base;
+	e.base = (uintptr)base;
 	e.size = size;
 	lock(&poolevents.l);
 	if(!poolevents.full){
@@ -190,18 +198,23 @@ _memmonitor(int pool, ulong pc, ulong base, ulong size)
 			poolevents.full = 1;
 	}else
 		poolevents.lost++;
-	if(poolevents.want){
-		poolevents.want = 0;
-		Wakeup(&poolevents.r);
-	}
+	wake = poolevents.want;
+	poolevents.want = 0;
 	unlock(&poolevents.l);
+	if(wake)
+		Wakeup(&poolevents.r);
 }
 
 static int
 ismemdata(void *v)
 {
+	int ready;
+
 	USED(v);
-	return poolevents.full || poolevents.rd != poolevents.wr;
+	lock(&poolevents.l);
+	ready = poolevents.full || poolevents.rd != poolevents.wr;
+	unlock(&poolevents.l);
+	return ready;
 }
 
 static char*
@@ -222,20 +235,20 @@ memaudit(int pno, Bhdr *b)
 		return nil;
 	}
 	poolstate[pno].ptr++;
-	p->base = (ulong)b;
+	p->base = (uintptr)b;
 	p->size = b->size;
 	switch(b->magic){
 	case MAGIC_A:
-		p->size |= Palloc;
+		p->size |= (u32)Palloc;
 		break;
 	case MAGIC_F:
-		p->size |= Pfree;
+		p->size |= (u32)Pfree;
 		break;
 	case MAGIC_E:
-		p->size = b->csize | Paend;
+		p->size = b->csize | (u32)Paend;
 		break;
 	case MAGIC_I:
-		p->size |= Pimmutable;
+		p->size |= (u32)Pimmutable;
 		break;
 	default:
 		return "bad magic number in block";
@@ -244,12 +257,16 @@ memaudit(int pno, Bhdr *b)
 }
 
 static void
-mput4(uchar *m, ulong v)
+memput(uchar *m, uvlong v, int width)
 {
-	m[0] = v>>24;
-	m[1] = v>>16;
-	m[2] = v>>8;
-	m[3] = v;
+	int i;
+
+	/* The original device files expose the low 32 bits.  The 64
+	 * variants use the exact same records with 8-byte BE fields. */
+	for(i = width-1; i >= 0; i--){
+		m[i] = v;
+		v >>= 8;
+	}
 }
 
 static Chan*
@@ -277,6 +294,7 @@ memopen(Chan *c, int omode)
 		error(Einuse);
 	c = devopen(c, omode, memdir, nelem(memdir), devgen);
 	switch((ulong)c->qid.path){
+	case Qevent64:
 	case Qevent:
 		if(incref(&poolevents.inuse) != 1){
 			decref(&poolevents.inuse);
@@ -290,6 +308,9 @@ memopen(Chan *c, int omode)
 		memmonitor = _memmonitor;
 		poolevents.open = 1;
 		break;
+	case Qsum64:
+	case Qsum:
+	case Qstate64:
 	case Qstate:
 		if(incref(&stateopen) != 1){
 			decref(&stateopen);
@@ -297,6 +318,7 @@ memopen(Chan *c, int omode)
 			error(Einuse);
 		}
 		break;
+	case Qprof64:
 	case Qprof:
 		if(incref(&memprof.inuse) != 1){
 			decref(&memprof.inuse);
@@ -315,14 +337,19 @@ memclose(Chan *c)
 	if((c->flag & COPEN) == 0)
 		return;
 	switch((ulong)c->qid.path) {
+	case Qevent64:
 	case Qevent:
 		memmonitor = nil;
 		poolevents.open = 0;
 		decref(&poolevents.inuse);
 		break;
+	case Qsum64:
+	case Qsum:
+	case Qstate64:
 	case Qstate:
 		decref(&stateopen);
 		break;
+	case Qprof64:
 	case Qprof:
 		decref(&memprof.inuse);
 		memmonitor = nil;
@@ -336,7 +363,7 @@ memread(Chan *c, void *va, long count, vlong offset)
 {
 	uchar *m;
 	char *e, *s;
-	int i, summary;
+	int i, summary, q, width, record;
 	long n, nr;
 	Pstate *p;
 	Pevent pe;
@@ -346,14 +373,18 @@ memread(Chan *c, void *va, long count, vlong offset)
 		return devdirread(c, va, count, memdir, nelem(memdir), devgen);
 
 	summary = 0;
-	switch((ulong)c->qid.path) {
+	q = c->qid.path;
+	width = q == Qstate64 || q == Qsum64 || q == Qevent64 || q == Qprof64 ? 8 : 4;
+	switch(q) {
 	default:
 		error(Egreg);
 	case Qctl:
 		return 0;
+	case Qsum64:
 	case Qsum:
 		summary = 1;
 		/* fall through */
+	case Qstate64:
 	case Qstate:
 		if(offset == 0){
 			for(i=0; i<Npool; i++){
@@ -369,8 +400,9 @@ memread(Chan *c, void *va, long count, vlong offset)
 			}
 		}
 		m = va;
-		nr = offset/8;
-		for(i=0; i<Npool && count >= 8; i++){
+		record = 2*width;
+		nr = offset/record;
+		for(i=0; i<Npool && count >= record; i++){
 			n = poolstate[i].ptr - poolstate[i].state;
 			poolstate[i].state[0].base = i;
 			poolstate[i].state[0].size = n;
@@ -380,32 +412,44 @@ memread(Chan *c, void *va, long count, vlong offset)
 			}
 			n -= nr;
 			p = &poolstate[i].state[nr];
-			for(; --n >= 0 && (count -= 8) >= 0; m += 8, p++){
-				mput4(m, p->base);
-				mput4(m+4, p->size);
+			for(; --n >= 0 && count >= record; m += record, p++){
+				memput(m, p->base, width);
+				memput(m+width, p->size, width);
+				count -= record;
 			}
+			nr = 0;
 		}
 		return m-(uchar*)va;
+	case Qevent64:
 	case Qevent:
-		while(!ismemdata(nil)){
+		record = 4*width;
+		if(count < record)
+			return 0;
+		for(;;){
+			lock(&poolevents.l);
+			if(poolevents.full || poolevents.rd != poolevents.wr)
+				break;
 			poolevents.want = 1;
+			unlock(&poolevents.l);
 			Sleep(&poolevents.r, ismemdata, nil);
 		}
 		m = va;
 		do{
-			if((count -= 4*4) < 0)
-				return m-(uchar*)va;
+			if((count -= record) < 0)
+				break;
 			pe = poolevents.events[poolevents.rd];
-			mput4(m, pe.pool);
-			mput4(m+4, pe.pc);
-			mput4(m+8, pe.base);
-			mput4(m+12, pe.size);
-			m += 4*4;
+			memput(m, pe.pool, width);
+			memput(m+width, pe.pc, width);
+			memput(m+2*width, pe.base, width);
+			memput(m+3*width, pe.size, width);
+			m += record;
+			poolevents.full = 0;
 			if(++poolevents.rd >= nelem(poolevents.events))
 				poolevents.rd = 0;
 		}while(poolevents.rd != poolevents.wr);
-		poolevents.full = 0;
+		unlock(&poolevents.l);
 		return m-(uchar*)va;
+	case Qprof64:
 	case Qprof:
 		if(offset == 0){
 			lock(&memprof.l);
@@ -414,13 +458,14 @@ memread(Chan *c, void *va, long count, vlong offset)
 			unlock(&memprof.l);
 		}
 		m = va;
-		for(i = offset/(4*4); i < memprof.snapped && (count -= 4*4) >= 0; i++){
+		record = 4*width;
+		for(i = offset/record; i < memprof.snapped && (count -= record) >= 0; i++){
 			b = &memprof.snap[i];
-			mput4(m, b->pool);
-			mput4(m+4, b->val);
-			mput4(m+8, b->count);
-			mput4(m+12, b->size);
-			m += 4*4;
+			memput(m, b->pool, width);
+			memput(m+width, b->val, width);
+			memput(m+2*width, b->count, width);
+			memput(m+3*width, b->size, width);
+			m += record;
 		}
 		return m-(uchar*)va;
 	case Qgc:
@@ -455,8 +500,10 @@ memwrite(Chan *c, void *va, long count, vlong offset)
 		error(Egreg);
 	case Qctl:
 		error(Ebadarg);
+	case Qstate64:
 	case Qstate:
 		error(Eperm);
+	case Qprof64:
 	case Qprof:
 		mprofreset();
 		break;

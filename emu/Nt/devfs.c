@@ -1562,16 +1562,16 @@ secinit(void)
 
 	if(!AllocateAndInitializeSid(&id, 1,
 		SECURITY_CREATOR_OWNER_RID,
-		1, 2, 3, 4, 5, 6, 7, &creatorowner)
+		1, 2, 3, 4, 5, 6, 7, (PSID*)&creatorowner)
 	|| !AllocateAndInitializeSid(&id, 1,
 		SECURITY_CREATOR_GROUP_RID,
-		1, 2, 3, 4, 5, 6, 7, &creatorgroup)
+		1, 2, 3, 4, 5, 6, 7, (PSID*)&creatorgroup)
 	|| !AllocateAndInitializeSid(&wid, 1,
 		SECURITY_WORLD_RID,
-		1, 2, 3, 4, 5, 6, 7, &everyone)
+		1, 2, 3, 4, 5, 6, 7, (PSID*)&everyone)
 	|| !AllocateAndInitializeSid(&ntid, 1,
 		0,
-		1, 2, 3, 4, 5, 6, 7, &ntignore))
+		1, 2, 3, 4, 5, 6, 7, (PSID*)&ntignore))
 		panic("can't initialize well-known sids");
 
 	fsnone = sidtouser(ntsrv, everyone);
@@ -1776,7 +1776,7 @@ secsdstat(SECURITY_DESCRIPTOR *sd, Stat *st, Rune16 *srv)
 
 	osid = nil;
 	gsid = nil;
-	if(!GetSecurityDescriptorOwner(sd, &osid, &b)
+	if(!GetSecurityDescriptorOwner(sd, (PSID*)&osid, &b)
 	|| !GetSecurityDescriptorDacl(sd, &hasacl, &acl, &b))
 		return 0;
 
@@ -1789,7 +1789,7 @@ secsdstat(SECURITY_DESCRIPTOR *sd, Stat *st, Rune16 *srv)
 	 * first pass through acl finds group
 	 */
 	for(i = 0; i < size.AceCount; i++){
-		if(!GetAce(acl, i, &aceh))
+		if(!GetAce(acl, i, (LPVOID*)&aceh))
 			continue;
 		if(aceh->AceFlags & INHERIT_ONLY_ACE)
 			continue;
@@ -1830,7 +1830,7 @@ secsdstat(SECURITY_DESCRIPTOR *sd, Stat *st, Rune16 *srv)
 		allow = 0777;
 	deny = 0;
 	for(i = 0; i < size.AceCount; i++){
-		if(!GetAce(acl, i, &aceh))
+		if(!GetAce(acl, i, (LPVOID*)&aceh))
 			continue;
 		if(aceh->AceFlags & INHERIT_ONLY_ACE)
 			continue;
@@ -1895,7 +1895,7 @@ secsdhasperm(SECURITY_DESCRIPTOR *sd, ulong access, Rune16 *srv)
 	if(!GetAclInformation(acl, &size, sizeof(size), AclSizeInformation))
 		return 0;
 	for(i = 0; i < size.AceCount; i++){
-		if(!GetAce(acl, i, &aceh))
+		if(!GetAce(acl, i, (LPVOID*)&aceh))
 			continue;
 		if(aceh->AceFlags & INHERIT_ONLY_ACE)
 			continue;
@@ -1960,13 +1960,13 @@ secmksd(char *sdrock, Stat *st, ACL *dacl, int isdir)
 
 	if(isdir){
 		/* hack to add inherit flags */
-		if(!GetAce(dacl, 1, &aceh))
+		if(!GetAce(dacl, 1, (LPVOID*)&aceh))
 			return nil;
 		aceh->AceFlags |= OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE;
-		if(!GetAce(dacl, 2, &aceh))
+		if(!GetAce(dacl, 2, (LPVOID*)&aceh))
 			return nil;
 		aceh->AceFlags |= OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE;
-		if(!GetAce(dacl, 3, &aceh))
+		if(!GetAce(dacl, 3, (LPVOID*)&aceh))
 			return nil;
 		aceh->AceFlags |= OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE;
 	}
@@ -1978,7 +1978,7 @@ secmksd(char *sdrock, Stat *st, ACL *dacl, int isdir)
 		if(!AddAccessAllowedAce(dacl, ACL_REVISION, RMODE|WMODE|XMODE, fsuser->sid))
 			return nil;
 		if(isdir){
-			if(!GetAce(dacl, 4, &aceh))
+			if(!GetAce(dacl, 4, (LPVOID*)&aceh))
 				return nil;
 			aceh->AceFlags |= OBJECT_INHERIT_ACE|CONTAINER_INHERIT_ACE;
 		}
@@ -2265,9 +2265,11 @@ filesrv(char *file)
 		vol[2] = 0;
 		if(GetDriveType(vol) != DRIVE_REMOTE)
 			return 0;
-		n = sizeof(uni);
-		if(WNetGetUniversalName(vol, UNIVERSAL_NAME_INFO_LEVEL, uni, &n) != NO_ERROR)
-			return nil;
+		{
+			DWORD unin = sizeof(uni);
+			if(WNetGetUniversalName(vol, UNIVERSAL_NAME_INFO_LEVEL, uni, &unin) != NO_ERROR)
+				return nil;
+		}
 		runes16toutf(mfile, ((UNIVERSAL_NAME_INFO*)uni)->lpUniversalName, MAX_PATH);
 		file = mfile;
 	}

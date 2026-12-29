@@ -2,6 +2,8 @@
 #include	"fns.h"
 #include	"error.h"
 
+#define DP if(1){}else print
+
 #undef _POSIX_C_SOURCE 
 #undef getwd
 
@@ -12,16 +14,27 @@
 #include	<errno.h>
 #include	<semaphore.h>
 
-#if defined(__NetBSD__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__NetBSD__) || defined(LINUX_AMD64) || defined(LINUX_ARM) || defined(LINUX_ARM64)
 #include	<sched.h>
 #define pthread_yield() (sched_yield())
+#endif
+
+#if defined(__NetBSD__) || defined(__linux__)
+#ifndef PTHREAD_STACK_MIN
 #define PTHREAD_STACK_MIN ((size_t)sysconf(_SC_THREAD_STACK_MIN))
+#endif
 #endif
 
 
 typedef struct Osdep Osdep;
 struct Osdep {
-	sem_t	sem;
+	#ifdef __APPLE__
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	unsigned pending;
+#else
+	sem_t sem;
+#endif
 	pthread_t	self;
 };
 
@@ -71,7 +84,12 @@ pexit(char *msg, int t)
 	free(p->prog);
 	os = p->os;
 	if(os != nil){
+		#ifdef __APPLE__
+		pthread_cond_destroy(&os->cond);
+		pthread_mutex_destroy(&os->mutex);
+#else
 		sem_destroy(&os->sem);
+#endif
 		free(os);
 	}
 	free(p);
@@ -89,14 +107,7 @@ tramp(void *arg)
 	os->self = pthread_self();
 	if(pthread_setspecific(prdakey, arg))
 		panic("set specific data failed in tramp\n");
-	if(0){
-		pthread_attr_t attr;
-		memset(&attr, 0, sizeof(attr));
-		pthread_getattr_np(pthread_self(), &attr);
-		size_t s;
-		pthread_attr_getstacksize(&attr, &s);
-		print("stack size = %d\n", s);
-	}
+	
 	p->func(p->arg);
 	pexit("{Tramp}", 0);
 	return nil;
@@ -121,7 +132,14 @@ kproc(char *name, void (*func)(void*), void *arg, int flags)
 	if(os == nil)
 		panic("kproc: no memory");
 	os->self = 0;	/* set by tramp */
-	sem_init(&os->sem, 0, 0);
+	#ifdef __APPLE__
+	os->pending = 0;
+	if(pthread_mutex_init(&os->mutex, nil) || pthread_cond_init(&os->cond, nil))
+		panic("kproc: cannot initialize wait condition");
+#else
+	if(sem_init(&os->sem, 0, 0))
+		panic("kproc: cannot initialize semaphore");
+#endif
 	p->os = os;
 
 	if(flags & KPDUPPG) {
@@ -165,8 +183,15 @@ kproc(char *name, void (*func)(void*), void *arg, int flags)
 		panic("pthread_attr_init failed");
 	if(flags & KPX11)
 		pthread_attr_setstacksize(&attr, 512*1024);	/* could be a parameter */
-	else if(KSTACK > 0)
-		pthread_attr_setstacksize(&attr, (KSTACK < PTHREAD_STACK_MIN? PTHREAD_STACK_MIN: KSTACK)+1024);
+	else if(KSTACK > 0) {
+		size_t stack = (KSTACK < PTHREAD_STACK_MIN ? PTHREAD_STACK_MIN : KSTACK)+1024;
+#ifdef __APPLE__
+		/* Apple Silicon has 16KiB pages. Give the interpreter ample stack. */
+		stack = 512*1024;
+#endif
+		if(pthread_attr_setstacksize(&attr, stack) != 0)
+			panic("cannot set pthread stack size");
+	}
 	pthread_attr_setinheritsched(&attr, PTHREAD_INHERIT_SCHED);
 	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
 	if(pthread_create(&thread, &attr, tramp, p))
@@ -189,10 +214,21 @@ void
 osblock(void)
 {
 	Osdep *os;
+	int i;
 
+	DP("osblock %d %s\n", errno, strerror(errno));
 	os = up->os;
-	while(sem_wait(&os->sem))
-		{}	/* retry on signals (which shouldn't happen) */
+	#ifdef __APPLE__
+	pthread_mutex_lock(&os->mutex);
+	while(os->pending == 0)
+		pthread_cond_wait(&os->cond, &os->mutex);
+	os->pending--;
+	pthread_mutex_unlock(&os->mutex);
+#else
+	while(i=sem_wait(&os->sem)){
+		DP("osblock sem_wait returned %d, errno %d %s\n",i, errno, strerror(errno));
+	}	/* retry on signals (which shouldn't happen) */
+#endif
 }
 
 void
@@ -201,7 +237,14 @@ osready(Proc *p)
 	Osdep *os;
 
 	os = p->os;
+	#ifdef __APPLE__
+	pthread_mutex_lock(&os->mutex);
+	os->pending++;
+	pthread_cond_signal(&os->cond);
+	pthread_mutex_unlock(&os->mutex);
+#else
 	sem_post(&os->sem);
+#endif
 }
 
 void

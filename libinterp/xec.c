@@ -1,8 +1,11 @@
-#include <lib9.h>
+#include "lib9.h"
 #include "isa.h"
 #include "interp.h"
 #include "raise.h"
 #include "pool.h"
+
+#define DBG if(cflag > 5) print
+//static int debug = 0;
 
 REG	R;			/* Virtual Machine registers */
 String	snil;			/* String known to be zero length */
@@ -14,6 +17,7 @@ String	snil;			/* String known to be zero length */
 #define B(r)	*((BYTE*)(R.r))
 #define W(r)	*((WORD*)(R.r))
 #define UW(r)	*((UWORD*)(R.r))
+#define DW(r)	*((LONG*)(R.r))
 #define F(r)	*((REAL*)(R.r))
 #define V(r)	*((LONG*)(R.r))	
 #define UV(r)	*((ULONG*)(R.r))	
@@ -32,9 +36,9 @@ OP(negf) { F(d) = -F(s); }
 OP(jmp)  { JMP(d); }
 OP(movpc){ T(d) = &R.M->prog[W(s)]; }
 OP(movm) { memmove(R.d, R.s, W(m)); }
-OP(lea)  { W(d) = (WORD)R.s; }
+OP(lea)  { P(d) = (WORD*)R.s; }
 OP(movb) { B(d) = B(s); }
-OP(movw) { W(d) = W(s); }
+OP(movw) { DW(d) = DW(s); }  /* TODO this instruction is used by LImbo to move the address of a Channel when creating Alt structure*/
 OP(movf) { F(d) = F(s); }
 OP(movl) { V(d) = V(s); }
 OP(cvtbw){ W(d) = B(s); }
@@ -212,76 +216,80 @@ OP(iexpf)
 		r = 1/r;
 	F(d) = r;
 }
+/* Bounds failures must be Dis exceptions, including nil arrays. */
+static Array*
+indexarray(uintptr i)
+{
+	Array *a = A(s);
+	if(a == H || a == nil || i >= (uintptr)a->len)
+		error(exBounds);
+	return a;
+}
+
 OP(indx)
 {
-	ulong i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	if(a == H || i >= a->len)
-		error(exBounds);
-	W(m) = (WORD)(a->data+i*a->t->size);
+	uintptr i = W(d);
+	Array *a = indexarray(i);
+	P(m) = (WORD*)(a->data+i*a->t->size);
 }
 OP(indw)
 {
-	ulong i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	if(a == H || i >= a->len)
-		error(exBounds);
-	W(m) = (WORD)(a->data+i*sizeof(WORD));
+	uintptr i = W(d);
+	Array *a = indexarray(i);
+	P(m) = (WORD*)(a->data+i*sizeof(WORD));
 }
 OP(indf)
 {
-	ulong i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	if(a == H || i >= a->len)
-		error(exBounds);
-	W(m) = (WORD)(a->data+i*sizeof(REAL));
+	uintptr i = W(d);
+	Array *a = indexarray(i);
+	P(m) = (WORD*)(a->data+i*sizeof(REAL));
 }
 OP(indl)
 {
-	ulong i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	if(a == H || i >= a->len)
-		error(exBounds);
-	W(m) = (WORD)(a->data+i*sizeof(LONG));
+	uintptr i = W(d);
+	Array *a = indexarray(i);
+	P(m) = (WORD*)(a->data+i*sizeof(LONG));
 }
 OP(indb)
 {
-	ulong i;
-	Array *a;
-
-	a = A(s);
-	i = W(d);
-	if(a == H || i >= a->len)
-		error(exBounds);
-	W(m) = (WORD)(a->data+i*sizeof(BYTE));
+	uintptr i = W(d);
+	Array *a = indexarray(i);
+	P(m) = (WORD*)(a->data+i*sizeof(BYTE));
 }
-OP(movp)
+static inline void
+movpslots(WORD **src, WORD **dst)
 {
 	Heap *h;
 	WORD *dv, *sv;
 
-	sv = P(s);
+	sv = *src;
 	if(sv != H) {
 		h = D2H(sv);
 		h->ref++;
 		Setmark(h);
 	}
-	dv = P(d);
-	P(d) = sv;
+	dv = *dst;
+	*dst = sv;
 	destroy(dv);
 }
+
+OP(movp)
+{
+	movpslots(R.s, R.d);
+}
+
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Same write barrier and retain-before-release semantics as Dis.
+ * The native entry already published R.PC and resolved both addresses. */
+uintptr __attribute__((ms_abi))
+hostjitmovp(WORD **src, WORD **dst)
+{
+	R.s = src;
+	R.d = R.m = dst;
+	movpslots(src, dst);
+	return 0;
+}
+#endif
 OP(movmp)
 {
 	Type *t;
@@ -323,7 +331,7 @@ OP(mnewz)
 
 	ml = *(Modlink**)R.s;
 	if(ml == H)
-		error(exModule);
+		errorf("mnewz: %s", exModule);
 	h = heapz(ml->type[W(m)]);
 	wp = R.d;
 	t = *wp;
@@ -348,10 +356,29 @@ OP(frame)
 	R.SP  = nsp;
 	f->t  = t;
 	f->mr = nil;
+	DBG("frame frame 0x%p t 0x%p t->size %d R.SP 0x%p\n",
+		f, t, t->size, R.SP);
 	if (t->np)
 		initmem(t, f);
 	T(d) = f;
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* FRAME is non-transferring, just like MFRAME. Reconstruct the
+ * canonical AXNON decoder state and share the existing frame allocator.
+ * extend() may replace R.s and update SP/TS/EX; it must not change PC. */
+uintptr __attribute__((ms_abi))
+hostjitframe(WORD *src, void **dst)
+{
+	R.s = src;
+	R.d = dst;
+	R.m = dst;
+	frame();
+	return 0;
+}
+#endif
+/* from the module link loaded at src1 using the index src2
+   build the frame at dst
+ */
 OP(mframe)
 {
 	Type *t;
@@ -362,7 +389,7 @@ OP(mframe)
 
 	ml = *(Modlink**)R.s;
 	if(ml == H)
-		error(exModule);
+                errorf("mframe: %s", exModule);
 
 	o = W(m);
 	if(o >= 0){
@@ -377,16 +404,40 @@ OP(mframe)
 		R.s = t;
 		extend();
 		T(d) = R.s;
+		DBG("\t\textended frame at *R.d 0x%p\n", *(intptr**)R.d);
 		return;
 	}
 	f = (Frame*)R.SP;
 	R.SP = nsp;
 	f->t = t;
 	f->mr = nil;
+	DBG("\t\tmframe frame 0x%p t 0x%p t->size %d R.SP 0x%p\n",
+		f, t, t->size, R.SP);
 	if (t->np)
 		initmem(t, f);
 	T(d) = f;
+	DBG("\t\tframe at *R.d 0x%p is\n", *(intptr**)R.d);
+	if(0) showframe((void *)f, t);
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Reconstruct exactly the operand registers normally installed by dec.c.
+ * In particular, extend() can replace R.s and update SP/TS/EX. MFRAME
+ * does not transfer FP, MP, M or PC, so the existing terminal return
+ * protocol is sufficient. Keep the allocator and pointer-map setup shared. */
+uintptr __attribute__((ms_abi))
+hostjitmframe(Modlink **src, void **dst, WORD *middle, WORD immediate)
+{
+	R.s = src;
+	R.d = dst;
+	if(middle == nil){
+		R.t = immediate;
+		R.m = &R.t;
+	}else
+		R.m = middle;
+	mframe();
+	return 0;
+}
+#endif
 void
 acheck(int tsz, int sz)
 {
@@ -657,6 +708,20 @@ OP(call)
 	R.FP = (uchar*)f;
 	JMP(d);
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* The native terminal has published the caller's next Dis PC and charged
+ * any completed prefix. Restore the canonical decoded operand registers
+ * and use call() to link the new frame without changing the module. */
+uintptr __attribute__((ms_abi))
+hostjitcall(void **src, Inst **dst)
+{
+	R.s = src;
+	R.d = dst;
+	R.m = dst;
+	call();
+	return JitTransferred;
+}
+#endif
 OP(spawn)
 {
 	Prog *p;
@@ -674,7 +739,7 @@ OP(mspawn)
 
 	ml = *(Modlink**)R.d;
 	if(ml == H)
-		error(exModule);
+                errorf("mspawn: %s", exModule);
 	if(ml->prog == nil)
 		error(exSpawn);
 	p = newprog(currun(), ml);
@@ -686,15 +751,32 @@ OP(mspawn)
 	newstack(p);
 	unframe();
 }
+void
+showREG(void)
+{
+	DBG("REG PC 0x%p MP 0x%p FP 0x%p SP 0x%p\n"
+		"\tTS 0x%p EX 0x%p M 0x%p IC %d\n"
+		"\txpc 0x%p s 0x%p d 0x%p m 0x%p\n",
+		R.PC, R.MP, R.FP, R.SP,
+		R.TS, R.EX, R.M, R.IC,
+		R.xpc, R.s, R.d, R.m);
+}
 OP(ret)
 {
 	Frame *f;
 	Modlink *m;
 
+	showREG();
 	f = (Frame*)R.FP;
+	DBG("Frame at 0x%p lr 0x%p fp 0x%p mr 0x%p t 0x%p\n",
+		f, f->lr, f->fp, f->mr, f->t);
+	/* showframe((void*)f, f->t); */
 	R.FP = f->fp;
 	if(R.FP == nil) {
 		R.FP = (uchar*)f;
+		/* clear error, if any,
+		 * goto vmachine()'s waserror() and
+		 * call progexit() there */
 		error("");
 	}
 	R.SP = (uchar*)f;
@@ -716,6 +798,24 @@ OP(ret)
 		R.MP = m->MP;
 	}
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* Generated RET has no operands. The nil caller guard keeps process
+ * exit in Dis. The only possible return address is in C, so ret() may
+ * safely reclaim its outgoing module and executable arena allocation. */
+uintptr __attribute__((ms_abi))
+hostjitret(void)
+{
+	if(cflag > 1)
+		hostjitretreport();
+	ret();
+	return JitTransferred;
+}
+#endif
+/* load src1, src2, dst
+   src1 pathname to the file containing the object code for a module
+   src2 address of linkage descriptor table, list of functions used from that module
+   dst  Modlink, mechanism to call those functions
+ */
 OP(iload)
 {
 	char *n;
@@ -733,6 +833,7 @@ OP(iload)
 		error("obsolete dis");
 	}
 
+	DBG("\t\tiload module %s for the ldt index %zd\n", n, W(m));
 	if(strcmp(n, "$self") == 0) {
 		m->ref++;
 		ml = linkmod(m, ldt, 0);
@@ -747,7 +848,8 @@ OP(iload)
 		m = readmod(n, lookmod(n), 1);
 		ml = linkmod(m, ldt, 1);
 	}
-
+	if(ml == nil)
+		print("iload module %s not loaded ml == nil\n", n);
 	mp = R.d;
 	t = *mp;
 	*mp = ml;
@@ -764,7 +866,7 @@ OP(mcall)
 
 	ml = *(Modlink**)R.d;
 	if(ml == H)
-		error(exModule);
+                errorf("mcall: %s", exModule);
 	f = T(s);
 	f->lr = R.PC;
 	f->fp = R.FP;
@@ -775,11 +877,21 @@ OP(mcall)
 	h = D2H(ml);
 	h->ref++;
 
+	DBG("\t\tmcall frame at *R.s 0x%p is\n", f);
+	if(0 && f->t != nil)
+		showframe((void *)f, f->t);
 	o = W(m);
-	if(o >= 0)
+	if(o >= 0){
 		l = &ml->links[o].u;
-	else
+		DBG("\t\tlink o %d %s\n",
+			o, ml->links[o].name);
+		DBG("\t\text o %d %s sig 0x%x\n",
+			o, ml->m->ext[o].name, ml->m->ext[o].sig);
+	}else{
 		l = &ml->m->ext[-o-1].u;
+		DBG("\t\text o %d %s sig 0x%x\n",
+			-o-1, ml->m->ext[-o-1].name, ml->m->ext[-o-1].sig);
+	}
 	if(ml->prog == nil) {
 		l->runt(f);
 		h->ref--;
@@ -803,15 +915,37 @@ OP(mcall)
 	if(f->mr->compiled != R.M->compiled)
 		R.IC = 1;
 }
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* The generated entry has already published the return PC in the caller.
+ * Reuse the full interpreter operation, including builtin calls, frame
+ * linking, reference counts and compiled/interpreted scheduler handoff.
+ * Even a builtin that returns to the caller owns the resulting VM state. */
+uintptr __attribute__((ms_abi))
+hostjitmcall(void **src, Modlink **dst, WORD *middle, WORD immediate)
+{
+	R.s = src;
+	R.d = dst;
+	if(middle == nil){
+		R.t = immediate;
+		R.m = &R.t;
+	}else
+		R.m = middle;
+	mcall();
+	return JitTransferred;
+}
+#endif
 OP(lena)
 {
 	WORD l;
 	Array *a;
 
+	DBG("lena R.s 0x%zx\n", R.s);
 	a = A(s);
 	l = 0;
-	if(a != H)
+	if(a != H) {
 		l = a->len;
+		DBG("lena after A(s) l %zd a->len %zd\n", l, a->len);
+	}
 	W(d) = l;
 }
 OP(lenl)
@@ -1205,7 +1339,7 @@ OP(slicea)
 			return;
 		error(exNilref);
 	}
-	if(n < 0 || (ulong)start > ds->len || (ulong)v > ds->len)
+	if(n < 0 || (UWORD)start > ds->len || (UWORD)v > ds->len)
 		error(exBounds);
 
 	t = ds->t;
@@ -1320,10 +1454,11 @@ OP(iraise)
 	p->exval = v;
 	h = D2H(v);
 	h->ref++;
-	if(h->t == &Tstring)
-		error(string2c((String*)v));
-	else
+	if(h->t == &Tstring){
+		 error(string2c((String*)v));
+	}else{
 		error(string2c(*(String**)v));
+	}
 }
 OP(mulx)
 {
@@ -1634,7 +1769,7 @@ movtmp(void)		/* Used by send & receive */
 {
 	Type *t;
 
-	t = (Type*)W(m);
+	t = (Type*)P(m);  //TODO: shouldn't this be R.M->type[W(m}] like movmp?
 
 	incmem(R.s, t);
 	if (t->np)
@@ -1668,9 +1803,112 @@ opinit(void)
 }
 
 void
+showprog(Prog *p)
+{
+	Type *t;
+	Frame *f;
+	Stkext *sx;
+	uchar *fp, *sp, *ex;
+
+	DBG("Prog state %d pid %d ticks %lud\n",
+		p->state, p->pid, p->ticks);
+	DBG("\tpc 0x%p module %s %s\n",
+		p->R.PC, p->R.M->m->name, p->R.M->m->path);
+	sp = p->R.SP;
+	ex = p->R.EX;
+	while(ex != nil) {
+		sx = (Stkext*)ex;
+		fp = sx->reg.tos.fu;
+		while(fp != sp) {
+			f = (Frame*)fp;
+			t = f->t;
+			if(t == nil)
+				t = sx->reg.TR;
+			fp += t->size;
+			DBG("\tFrame 0x%p type 0x%p type size %d\n",
+				f, t, t->size);
+		}
+		ex = sx->reg.EX;
+		sp = sx->reg.SP;
+	}
+}
+
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+/* -c3 is a diagnostic mode. The Dis VM lock serializes these counters.
+ * Native counts include only the returned completed prefix; interpreted
+ * counts count dispatches (including trapping instructions). No profiling
+ * calls are made from generated code or the host fault handler. */
+static uvlong jitcounts[2][MAXDIS], jitcount, jitlast;
+static uvlong jitblocks, jitmovpfused, jitmframefused, jitmcallfused, jitretfused, jitframefused, jitcallfused;
+
+static void
+jitprofile(Inst *pc, uchar *snapshot, int n, int native, int final)
+{
+	int k, op = INOP;
+	const HostJitChainStats *chain;
+
+	for(k = 0; k < n; k++){
+		op = snapshot != nil ? snapshot[k] : pc[k].op;
+		if(op < MAXDIS)
+			jitcounts[native][op]++;
+	}
+	if(native){
+		jitblocks++;
+		if(n > 1 && op == IMOVP)
+			jitmovpfused++;
+		if(n > 1 && op == IFRAME)
+			jitframefused++;
+		if(n > 1 && op == IMFRAME)
+			jitmframefused++;
+		if(n > 1 && op == ICALL)
+			jitcallfused++;
+		if(n > 1 && op == IMCALL)
+			jitmcallfused++;
+		if(n > 1 && op == IRET)
+			jitretfused++;
+	}
+	jitcount += n;
+	if(jitcount-jitlast < 1000000 && !final)
+		return;
+	jitlast = jitcount;
+	fprint(2, "AMD64 JIT PROFILE total %llud\n", jitcount);
+	for(op = 0; op < MAXDIS; op++)
+		if(jitcounts[0][op] || jitcounts[1][op])
+			fprint(2, "AMD64 JIT PROFILE %s %llud %llud\n",
+				disopname(op), jitcounts[0][op], jitcounts[1][op]);
+	fprint(2, "AMD64 JIT BLOCKS total %llud movp-fused %llud\n",
+		jitblocks, jitmovpfused);
+	fprint(2, "AMD64 JIT FRAME fused %llud\n", jitframefused);
+	fprint(2, "AMD64 JIT MFRAME fused %llud\n", jitmframefused);
+	fprint(2, "AMD64 JIT CALL fused %llud\n", jitcallfused);
+	fprint(2, "AMD64 JIT MCALL fused %llud\n", jitmcallfused);
+	fprint(2, "AMD64 JIT RET fused %llud\n", jitretfused);
+	chain = hostjitchainstats();
+	fprint(2, "AMD64 JIT CHAIN runs %llud links %llud frame %llud mframe %llud call %llud mcall %llud ret %llud\n",
+		chain->runs, chain->links, chain->frame, chain->mframe,
+		chain->call, chain->mcall, chain->ret);
+	fprint(2, "AMD64 JIT LINK successors %llud\n", hostjitlinks());
+	fprint(2, "AMD64 JIT RETLINK successors %llud\n", hostjitretlinks());
+	fprint(2, "AMD64 JIT MULTILINK runs %llud max %d\n", hostjitmultiruns(), hostjitmultimax());
+	fprint(2, "AMD64 JIT TRANSFERLINK successors %llud\n", hostjittransferlinks());
+	fprint(2, "AMD64 JIT PROFILE end\n");
+}
+#endif
+
+void
 xec(Prog *p)
 {
-	int op;
+	int op, prevop = -1;
+	uintptr pc, base, offset;
+	Inst *prevpc = nil, *prevbase = nil;
+#ifdef HOSTED_HYBRID_JIT
+	int native;
+	HostJitExit nativeexit;
+	uintptr startpc, startbase;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+	HostJitChainExit chainexit;
+#endif
+#endif
 
 	R = p->R;
 	R.MP = R.M->MP;
@@ -1683,15 +1921,114 @@ xec(Prog *p)
 		error(m);
 	}
 
-// print("%lux %lux %lux %lux %lux\n", (ulong)&R, R.xpc, R.FP, R.MP, R.PC);
-
+	// print("%lux %lux %lux %lux %lux\n", (uintptr)&R, R.xpc, R.FP, R.MP, R.PC);
+	showprog(p);
 	if(R.M->compiled)
 		comvec();
 	else do {
-		dec[R.PC->add]();
+		/* Do not decode operands at an invalid or misaligned Dis PC. */
+		pc = (uintptr)R.PC;
+		base = (uintptr)R.M->prog;
+		offset = pc - base;
+		if(pc < base || offset % sizeof(Inst) != 0 ||
+		   offset / sizeof(Inst) >= (uintptr)R.M->m->nprog) {
+			print("Dis fault: %s (%s): PC %p outside text %p (%d instructions)\n",
+				R.M->m->name, R.M->m->path, R.PC, R.M->prog, R.M->m->nprog);
+			if(prevpc != nil)
+				print("Previous Dis instruction: PC %p text %p opcode %d\n", prevpc, prevbase, prevop);
+			error(exOp);
+		}
+#ifdef HOSTED_HYBRID_JIT
+		/* A terminal may replace R.M, R.FP, R.MP and R.PC. Capture
+		 * the caller text for profiling and fault diagnostics first. */
+		startpc = (uintptr)R.PC;
+		startbase = (uintptr)R.M->prog;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(hostjitchainmode && R.M->m->jit != nil){
+			if(hostjitchain(R.M->m, (int)(offset / sizeof(Inst)), &chainexit,
+			    cflag == 3 ? jitprofile : nil) > 0){
+				prevpc = (Inst*)chainexit.pc;
+				prevbase = (Inst*)chainexit.base;
+				prevop = chainexit.op;
+				if(!chainexit.dis || R.IC <= 1)
+					continue;
+				/* The chain already validated this fallback PC
+				 * and attempted its native entry, or returned
+				 * its precise failed guard. Charge the last
+				 * completed native instruction here and decode
+				 * directly, with diagnostics from the live VM. */
+				R.IC--;
+				pc = (uintptr)R.PC;
+				base = (uintptr)R.M->prog;
+				offset = pc-base;
+			}
+		}else
+#endif
+		if(R.M->m->jit != nil &&
+		   (native = hostjitrun(R.M->m, (int)(offset / sizeof(Inst)), R.IC, &nativeexit)) > 0){
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			if(cflag == 3){
+				if(nativeexit.linked){
+					jitprofile((Inst*)startpc, nil, nativeexit.linked, 1, 0);
+					for(int k = 0; k < nativeexit.nlinks; k++)
+						jitprofile(nativeexit.links[k].pc, nil, nativeexit.links[k].n, 1, 0);
+				}else
+					jitprofile((Inst*)startpc, nativeexit.snapshot ? nativeexit.ops : nil, native, 1, 0);
+			}
+#endif
+			/* For RET the addresses are diagnostic values only: the
+			 * source module may have been destroyed by the transfer. */
+			#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+			if(nativeexit.linked)
+				prevpc = nativeexit.links[nativeexit.nlinks-1].pc+nativeexit.links[nativeexit.nlinks-1].n-1;
+			else
+#endif
+			prevpc = (Inst*)(startpc+(native-1)*sizeof(Inst));
+			prevbase = (Inst*)startbase;
+			prevop = nativeexit.snapshot ? nativeexit.ops[native-1] : prevpc->op;
+			/* A transferring terminal debited its completed prefix before the helper,
+			 * which may have changed R.IC (e.g. domain switch).
+			 * Only the ordinary loop decrement remains. */
+			if(!nativeexit.transferred){
+				R.PC = nativeexit.pc;
+				R.IC -= native-1;
+			}
+			continue;
+		}
+#endif
 		op = R.PC->op;
+		if(op == INOP || op >= MAXDIS) {
+			print("Dis fault: %s (%s): instruction %d opcode %d address mode %.2ux\n",
+				R.M->m->name, R.M->m->path, (int)(offset / sizeof(Inst)),
+				op, R.PC->add);
+			if(prevpc != nil)
+				print("Previous Dis instruction: PC %p text %p opcode %d\n", prevpc, prevbase, prevop);
+			R.PC++;
+			error(exOp);
+		}
+		DBG("step: %p: %s pid %d state %d %4zd %D:\tR.PC->op=0x%x R.PC->add=0x%x\n",
+			p, R.M->m->name, p->pid, p->state, R.PC-R.M->prog, R.PC, R.PC->op,
+			R.PC->add);
+		prevpc = R.PC;
+		prevbase = R.M->prog;
+		prevop = op;
+#if defined(NT_AMD64) || defined(AMD64_HYBRID_TEST)
+		if(cflag == 3)
+			jitprofile(R.PC, nil, 1, 0, op == IEXIT ||
+				(op == IRET && ((Frame*)R.FP)->fp == nil));
+#endif
+		dec[R.PC->add]();
 		R.PC++;
 		optab[op]();
+/*		DBG(" end: %p: ", p);
+		DBG("%s ", R.M->m->name);
+		DBG("pid %d ", p->pid);
+		DBG("state %d", p->state);
+		DBG(" %4zd", R.PC-R.M->prog);
+		DBG(" %D:\t", R.PC);
+		DBG("R.PC->op=0x%x ", R.PC->op);
+		DBG("R.PC->add=0x%x\n", R.PC->add);
+*/
 	} while(--R.IC != 0);
 
 	p->R = R;

@@ -3,9 +3,9 @@
 
 static char channames[] = "rgbkamx";
 char*
-chantostr(char *buf, ulong cc)
+chantostr(char *buf, u32 cc)
 {
-	ulong c, rc;
+	u32 c, rc;
 	char *p;
 
 	if(chantodepth(cc) == 0)
@@ -35,11 +35,11 @@ iswhitespace(char c)
 	return c==' ' || c== '\t' || c=='\r' || c=='\n';
 }
 
-ulong
+u32
 strtochan(char *s)
 {
 	char *p, *q;
-	ulong c;
+	u32 c;
 	int t, n;
 
 	c = 0;
@@ -61,7 +61,7 @@ strtochan(char *s)
 }
 
 int
-chantodepth(ulong c)
+chantodepth(u32 c)
 {
 	int n;
 
